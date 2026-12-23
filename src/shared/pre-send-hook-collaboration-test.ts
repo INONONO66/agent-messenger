@@ -18,6 +18,8 @@ export function collaborationCases(file: string): Record<string, () => Row[]> {
     discord: () => [
       ['sendMessage', ['channel', 'message'], 'send', 'channel', 'message'],
       ['sendMessage', ['channel', 'message', { reply_to: 'message-id' }], 'reply', 'channel', 'message'],
+      ['createMessage', ['channel', { content: 'message' }], 'send', 'channel', 'message'],
+      ['triggerTyping', ['channel'], 'typing', 'channel'],
       ['editMessage', ['channel', 'message-id', 'message'], 'edit', 'channel', 'message'],
       ['deleteMessage', ['channel', 'message-id'], 'delete', 'channel'],
       ['addReaction', ['channel', 'message-id', 'emoji'], 'react', 'channel'],
@@ -56,6 +58,9 @@ export function collaborationCases(file: string): Record<string, () => Row[]> {
       ['removeReaction', ['channel', 'message-id', 'emoji'], 'react', 'channel'],
       ['createThread', ['channel', 'thread'], 'create', 'channel', 'thread'],
       ['archiveThread', ['thread'], 'archive', 'thread'],
+      ['createDm', ['user'], 'create', 'user'],
+      ['triggerTyping', ['channel'], 'typing', 'channel'],
+      ['respondToInteraction', ['interaction', 'token'], 'reply', 'interaction'],
     ],
     imessage: () => [
       ['sendMessage', [{ chatId: 123 }, 'message'], 'send', '123', 'message'],

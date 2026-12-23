@@ -1375,8 +1375,16 @@ export class SlackClient {
   }
 
   async createListItem(listId: string, initialFields: readonly SlackListFieldInput[]): Promise<SlackListItem> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { id: listId },
+      text: collectPayloadText(initialFields).join('\n'),
+      richContent: { initialFields },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.items.create', {
+      const response = await client.apiCall('slackLists.items.create', {
         list_id: listId,
         initial_fields: initialFields,
       })
@@ -1386,22 +1394,43 @@ export class SlackClient {
   }
 
   async updateListItems(listId: string, cells: readonly SlackListCell[]): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { id: listId },
+      text: collectPayloadText(cells).join('\n'),
+      richContent: { cells },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.items.update', { list_id: listId, cells })
+      const response = await client.apiCall('slackLists.items.update', { list_id: listId, cells })
       this.checkResponse(response)
     })
   }
 
   async deleteListItem(listId: string, itemId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'delete',
+      target: { id: listId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.items.delete', { list_id: listId, id: itemId })
+      const response = await client.apiCall('slackLists.items.delete', { list_id: listId, id: itemId })
       this.checkResponse(response)
     })
   }
 
   async createList(name: string, options: SlackListCreateOptions = {}): Promise<{ readonly listId: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { id: name },
+      text: [name, ...collectPayloadText(options.descriptionBlocks)].join('\n'),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.create', {
+      const response = await client.apiCall('slackLists.create', {
         name,
         description_blocks: options.descriptionBlocks,
         schema: options.schema,
@@ -1419,8 +1448,15 @@ export class SlackClient {
     markdown: string,
     options?: { readonly channelId?: string },
   ): Promise<{ readonly canvasId: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: options?.channelId ? { kind: 'channel', id: options.channelId } : { id: title },
+      text: `${title}\n${markdown}`,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('canvases.create', {
+      const response = await client.apiCall('canvases.create', {
         title,
         document_content: { type: 'markdown', markdown },
         channel_id: options?.channelId,
@@ -1431,8 +1467,16 @@ export class SlackClient {
   }
 
   async editCanvas(canvasId: string, changes: readonly SlackCanvasChange[]): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { id: canvasId },
+      text: collectPayloadText(changes).join('\n'),
+      richContent: { changes },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('canvases.edit', { canvas_id: canvasId, changes })
+      const response = await client.apiCall('canvases.edit', { canvas_id: canvasId, changes })
       this.checkResponse(response)
     })
   }
@@ -1442,8 +1486,15 @@ export class SlackClient {
     markdown: string,
     title?: string,
   ): Promise<{ readonly canvasId: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { kind: 'channel', id: channelId },
+      text: [title, markdown].filter(Boolean).join('\n'),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('conversations.canvases.create', {
+      const response = await client.apiCall('conversations.canvases.create', {
         channel_id: channelId,
         document_content: { type: 'markdown', markdown },
         title,

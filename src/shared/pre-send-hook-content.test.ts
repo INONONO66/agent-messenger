@@ -46,6 +46,20 @@ describe('pre-send event content', () => {
     expect(events[0]?.text?.startsWith('Hello\n')).toBe(true)
   })
 
+  it.each([
+    ['slack', 'sendMessage', ['channel', 'Hello', undefined, { blocks: slackBlocks }]],
+    ['slackbot', 'scheduleMessage', ['channel', 'Hello', 2000000000, undefined, { blocks: slackBlocks }]],
+    [
+      'discordbot',
+      'createMessage',
+      ['channel', { content: 'Hello', components: [{ type: 1, components: [{ type: 2, label: 'forbidden label' }] }] }],
+    ],
+  ])('denies %s.%s content that appears only in its structured payload', async (platform, method, args) => {
+    contentPolicy()
+    await expect(call(platform, method, args)).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+    expect(transport).not.toHaveBeenCalled()
+  })
+
   it('allows slackbot rich content the policy accepts and exposes its text', async () => {
     contentPolicy()
     const blocks = [{ type: 'section', text: { type: 'plain_text', text: 'fine' } }]

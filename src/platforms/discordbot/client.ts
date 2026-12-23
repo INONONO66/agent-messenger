@@ -377,11 +377,13 @@ export class DiscordBotClient {
 
   /** The bot's DM channel with one user (`POST /users/@me/channels`). */
   async createDm(userId: string): Promise<DiscordChannel> {
+    await runPreSendHook({ version: 1, platform: 'discordbot', action: 'create', target: { id: userId } })
     return this.request<DiscordChannel>('POST', '/users/@me/channels', { recipient_id: userId })
   }
 
   /** Shows the typing indicator in a channel for about ten seconds. */
   async triggerTyping(channelId: string): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discordbot', action: 'typing', target: { id: channelId } })
     return this.request<void>('POST', `/channels/${channelId}/typing`)
   }
 
@@ -391,6 +393,7 @@ export class DiscordBotClient {
    * changing the message.
    */
   async respondToInteraction(interactionId: string, interactionToken: string, type = 6): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discordbot', action: 'reply', target: { id: interactionId } })
     return this.request<void>('POST', `/interactions/${interactionId}/${interactionToken}/callback`, { type })
   }
 

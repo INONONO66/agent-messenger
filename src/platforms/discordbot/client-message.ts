@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-import { runPreSendHook } from '@/shared/pre-send-hook'
+import { collectPayloadText, runPreSendHook } from '@/shared/pre-send-hook'
 
 import type { DiscordCreateMessageOptions, DiscordFile, DiscordFileData, DiscordMessage } from './types'
 import { DiscordBotError } from './types'
@@ -54,7 +54,11 @@ export async function createMessage(
     platform: 'discordbot',
     action: files.length > 0 ? 'upload' : options.reply_to ? 'reply' : 'send',
     target: { id: target, threadId: options.thread_id ?? options.reply_to },
-    text: options.content,
+    // Components are published alongside the content, so the policy sees their labels too.
+    text: options.components
+      ? [options.content, ...collectPayloadText(options.components)].filter(Boolean).join('\n')
+      : options.content,
+    ...(options.components ? { richContent: { components: options.components } } : {}),
     files: paths.length > 0 ? paths : undefined,
   })
   if (files.length === 0) return request<DiscordMessage>('POST', `/channels/${target}/messages`, payload)

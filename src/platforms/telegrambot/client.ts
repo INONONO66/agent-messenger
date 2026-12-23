@@ -139,6 +139,10 @@ export type SendVideoNoteOptions = {
   signal?: AbortSignal
 }
 
+function threadIdOf(options: { readonly message_thread_id?: number } | undefined): string | undefined {
+  return options?.message_thread_id === undefined ? undefined : String(options.message_thread_id)
+}
+
 export class TelegramBotClient {
   private token: string | null = null
   private readonly maxRetries: number
@@ -411,9 +415,16 @@ export class TelegramBotClient {
     field: MediaField,
     chatId: ChatId,
     media: string | TelegramFileData,
-    fields: MediaFormFields,
+    fields: Omit<SendMediaOptions, 'signal'>,
     signal: AbortSignal | undefined,
   ): Promise<TelegramMessage> {
+    await this.authorizeWrite({
+      version: 1,
+      platform: 'telegrambot',
+      action: 'send',
+      target: { id: String(chatId), threadId: threadIdOf(fields) },
+      text: fields.caption,
+    })
     if (typeof media === 'string') {
       return this.call<TelegramMessage>(method, { chat_id: chatId, [field]: media, ...fields }, signal)
     }
@@ -444,7 +455,7 @@ export class TelegramBotClient {
       action: options?.reply_to_message_id ? 'reply' : 'send',
       target: {
         id: String(chatId),
-        threadId: options?.message_thread_id === undefined ? undefined : String(options.message_thread_id),
+        threadId: threadIdOf(options),
       },
       text,
     })
@@ -460,13 +471,6 @@ export class TelegramBotClient {
     photo: string | TelegramFileData,
     options?: SendMediaOptions,
   ): Promise<TelegramMessage> {
-    await this.authorizeWrite({
-      version: 1,
-      platform: 'telegrambot',
-      action: 'send',
-      target: { id: String(chatId) },
-      text: options?.caption,
-    })
     const { signal, ...fields } = options ?? {}
     return this.sendMedia('sendPhoto', 'photo', chatId, photo, fields, signal)
   }
@@ -521,7 +525,7 @@ export class TelegramBotClient {
       version: 1,
       platform: 'telegrambot',
       action: 'upload',
-      target: { id: String(chatId) },
+      target: { id: String(chatId), threadId: threadIdOf(options) },
       text: options?.caption,
       files: typeof file === 'string' ? [resolve(file)] : undefined,
     })
@@ -536,6 +540,12 @@ export class TelegramBotClient {
     action: TelegramChatAction,
     options?: { message_thread_id?: number; signal?: AbortSignal },
   ): Promise<boolean> {
+    await this.authorizeWrite({
+      version: 1,
+      platform: 'telegrambot',
+      action: 'typing',
+      target: { id: String(chatId), threadId: threadIdOf(options) },
+    })
     const { signal, ...fields } = options ?? {}
     return this.call<boolean>('sendChatAction', { chat_id: chatId, action, ...fields }, signal)
   }
@@ -545,6 +555,13 @@ export class TelegramBotClient {
     callbackQueryId: string,
     options?: { text?: string; show_alert?: boolean; url?: string; cache_time?: number; signal?: AbortSignal },
   ): Promise<boolean> {
+    await this.authorizeWrite({
+      version: 1,
+      platform: 'telegrambot',
+      action: 'answer',
+      target: { id: callbackQueryId, kind: 'resource' },
+      text: options?.text,
+    })
     const { signal, ...fields } = options ?? {}
     return this.call<boolean>('answerCallbackQuery', { callback_query_id: callbackQueryId, ...fields }, signal)
   }
@@ -592,7 +609,7 @@ export class TelegramBotClient {
       action: 'forward',
       target: {
         id: String(chatId),
-        threadId: options?.message_thread_id === undefined ? undefined : String(options.message_thread_id),
+        threadId: threadIdOf(options),
       },
     })
     return this.call<TelegramMessage>('forwardMessage', {
@@ -631,10 +648,12 @@ export class TelegramBotClient {
     messageId: number,
     options?: { readonly disable_notification?: boolean },
   ): Promise<boolean> {
+    await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'pin', target: { id: String(chatId) } })
     return this.call<boolean>('pinChatMessage', { chat_id: chatId, message_id: messageId, ...options })
   }
 
   async unpinChatMessage(chatId: ChatId, messageId?: number): Promise<boolean> {
+    await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'unpin', target: { id: String(chatId) } })
     return this.call<boolean>('unpinChatMessage', {
       chat_id: chatId,
       ...(messageId === undefined ? {} : { message_id: messageId }),
@@ -651,6 +670,13 @@ export class TelegramBotClient {
       readonly message_thread_id?: number
     },
   ): Promise<TelegramMessage> {
+    await this.authorizeWrite({
+      version: 1,
+      platform: 'telegrambot',
+      action: 'send',
+      target: { id: String(chatId), threadId: threadIdOf(extra) },
+      text: [question, ...options].join('\n'),
+    })
     return this.call<TelegramMessage>('sendPoll', { chat_id: chatId, question, options, ...extra })
   }
 

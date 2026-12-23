@@ -479,6 +479,13 @@ export class DiscordClient {
     if (options.content !== undefined) payload.content = options.content
     if (options.reply_to !== undefined)
       payload.message_reference = { message_id: options.reply_to, fail_if_not_exists: false }
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: files.length > 0 ? 'upload' : options.reply_to ? 'reply' : 'send',
+      target: { id: channelId, threadId: options.reply_to },
+      text: options.content,
+    })
     if (files.length === 0) return this.request<DiscordMessage>('POST', `/channels/${channelId}/messages`, payload)
 
     const formData = new FormData()
@@ -496,6 +503,7 @@ export class DiscordClient {
 
   /** Shows the typing indicator in a channel for about ten seconds. */
   async triggerTyping(channelId: string): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'typing', target: { id: channelId } })
     return this.request<void>('POST', `/channels/${channelId}/typing`)
   }
 
