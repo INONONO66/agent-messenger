@@ -1,7 +1,8 @@
 import { createReadStream } from 'node:fs';
 import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { z } from 'zod';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { AccountMessageSchema, botMessageId, parseAccountMessage, sendTopic } from './account-message.js';
 import { TelegramAccountError, } from './account-types.js';
 import { TdDispatchError, TdReceiver } from './receiver.js';
@@ -135,6 +136,7 @@ class AccountClient {
     users = new Map();
     filesDir;
     ready = false;
+    userId;
     lastState;
     closing = false;
     terminal = false;
@@ -384,6 +386,9 @@ class AccountClient {
             throw new TelegramAccountError(error instanceof Error ? error.message : String(error), code);
         }
     }
+    async authorizeWrite(event) {
+        await runPreSendHook({ version: 1, platform: 'telegram', account: this.userId, ...event });
+    }
     waitUpdate(predicate, timeoutMs = 30000) {
         if (!this.receiver || this.clientId === undefined)
             throw new TelegramAccountError('Client is not started', 'session_lost');
@@ -426,8 +431,9 @@ class AccountClient {
         if (this.terminal)
             throw new TelegramAccountError('Account closed before ready', 'session_lost');
         this.ready = true;
-        this.emitState({ state: 'ready', userId: String(me.id) });
-        return { state: 'ready', userId: String(me.id) };
+        this.userId = String(me.id);
+        this.emitState({ state: 'ready', userId: this.userId });
+        return { state: 'ready', userId: this.userId };
     }
     async start(input) {
         if (this.terminal)
@@ -628,6 +634,12 @@ class AccountClient {
             throw new TelegramAccountError('Outbound file exceeds byte limit', 'media_too_large');
         if (bytes && !this.filesDir)
             throw new TelegramAccountError('Client is not started', 'not_sent');
+        await this.authorizeWrite({
+            action: content.kind !== 'text' ? 'upload' : content.replyTo ? 'reply' : 'send',
+            target: { id: chatId, threadId: content.threadId },
+            text: content.kind === 'text' ? content.text : content.caption,
+            files: 'path' in content ? [resolve(content.path)] : undefined,
+        });
         let stage;
         try {
             if (bytes)
@@ -648,9 +660,11 @@ class AccountClient {
         }
     }
     async markRead(chatId, messageIds) {
+        await this.authorizeWrite({ action: 'markRead', target: { id: chatId } });
         await this.call({ '@type': 'viewMessages', chat_id: chatId, message_ids: messageIds, source: null, force_read: true }, 'action_failed', undefined, true);
     }
     async react(chatId, messageId, emoji) {
+        await this.authorizeWrite({ action: 'react', target: { id: chatId } });
         await this.call({
             '@type': 'addMessageReaction',
             chat_id: chatId,
@@ -661,6 +675,7 @@ class AccountClient {
         }, 'action_failed', undefined, true);
     }
     async unreact(chatId, messageId, emoji) {
+        await this.authorizeWrite({ action: 'react', target: { id: chatId } });
         await this.call({
             '@type': 'removeMessageReaction',
             chat_id: chatId,
@@ -669,6 +684,7 @@ class AccountClient {
         }, 'action_failed', undefined, true);
     }
     async pin(chatId, messageId, options) {
+        await this.authorizeWrite({ action: 'pin', target: { id: chatId } });
         await this.call({
             '@type': 'pinChatMessage',
             chat_id: chatId,
@@ -678,9 +694,11 @@ class AccountClient {
         }, 'action_failed', undefined, true);
     }
     async unpin(chatId, messageId) {
+        await this.authorizeWrite({ action: 'unpin', target: { id: chatId } });
         await this.call({ '@type': 'unpinChatMessage', chat_id: chatId, message_id: messageId }, 'action_failed', undefined, true);
     }
     async edit(chatId, messageId, text, parseMode) {
+        await this.authorizeWrite({ action: 'edit', target: { id: chatId }, text });
         const formatted = parseMode
             ? await this.formattedText(text, parseMode)
             : { '@type': 'formattedText', text, entities: [] };
@@ -698,9 +716,11 @@ class AccountClient {
         }, 'action_failed', undefined, true);
     }
     async remove(chatId, messageIds, options) {
+        await this.authorizeWrite({ action: 'delete', target: { id: chatId } });
         await this.call({ '@type': 'deleteMessages', chat_id: chatId, message_ids: messageIds, revoke: options?.revoke ?? false }, 'action_failed', undefined, true);
     }
     async setDraft(chatId, text) {
+        await this.authorizeWrite({ action: 'edit', target: { id: chatId }, text });
         const draft_message = text === undefined
             ? null
             : {
@@ -734,6 +754,7 @@ class AccountClient {
         return this.parseMessagePage(chatId, result, 'history_unavailable');
     }
     async markUnread(chatId, unread) {
+        await this.authorizeWrite({ action: 'markRead', target: { id: chatId } });
         await this.call({ '@type': 'toggleChatIsMarkedAsUnread', chat_id: chatId, is_marked_as_unread: unread }, 'action_failed', undefined, true);
     }
     async typing(chatId, threadId) {
@@ -744,6 +765,7 @@ class AccountClient {
         catch {
             throw new TelegramAccountError('Invalid Telegram thread identifier', 'action_failed', true);
         }
+        await this.authorizeWrite({ action: 'typing', target: { id: chatId, threadId } });
         await this.call({
             '@type': 'sendChatAction',
             chat_id: chatId,

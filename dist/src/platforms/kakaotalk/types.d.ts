@@ -287,6 +287,11 @@ export interface KakaoLeaveChatResult {
     status_code: number;
     chat_id: string;
 }
+export interface KakaoChannelChat {
+    chat_id: string;
+    channel_user_id: string;
+    channel_name: string | null;
+}
 export interface KakaoTypingResult {
     success: boolean;
     status_code: number;
@@ -451,6 +456,11 @@ export declare const KakaoLeaveChatResultSchema: z.ZodObject<{
     success: z.ZodBoolean;
     status_code: z.ZodNumber;
     chat_id: z.ZodString;
+}, z.core.$strip>;
+export declare const KakaoChannelChatSchema: z.ZodObject<{
+    chat_id: z.ZodString;
+    channel_user_id: z.ZodString;
+    channel_name: z.ZodNullable<z.ZodString>;
 }, z.core.$strip>;
 export declare const KakaoTypingResultSchema: z.ZodObject<{
     success: z.ZodBoolean;

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
-import { WebexMessageHandler } from 'webex-message-handler';
 import WebSocket from 'ws';
 import { normalizeAttachmentAction, normalizeDeletedMessage, normalizeMembership, normalizeMessage, normalizeRoomActivity, } from './id-normalizer.js';
+import { loadMessageHandler } from './optional-packages.js';
 import { createWdmRewriteFetch, discoverWdmDevicesUrl } from './wdm-discovery.js';
 export class WebexListener {
     client;
@@ -117,6 +117,7 @@ export class WebexListener {
         if (this.options._handlerFactory) {
             return this.options._handlerFactory(config);
         }
+        const { WebexMessageHandler } = await loadMessageHandler();
         const wdmDevicesUrl = await discoverWdmDevicesUrl(token);
         config.mode = 'injected';
         config.fetch = createWdmRewriteFetch(wdmDevicesUrl);

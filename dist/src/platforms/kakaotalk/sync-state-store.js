@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getConfigDir } from '../../shared/utils/config-dir.js';
+import { syncDirectory, writeFileAtomic } from './atomic-file.js';
 function isLongLike(value) {
     if (typeof value !== 'object' || value === null)
         return false;
@@ -49,41 +50,12 @@ export class KakaoSyncStateStore {
     async save(deviceUuid, state) {
         const content = JSON.stringify(state, null, 2);
         await mkdir(this.configDir, { recursive: true });
-        const path = this.getStatePath(deviceUuid);
-        const tmpPath = `${path}.${randomUUID()}.tmp`;
-        try {
-            const file = await open(tmpPath, 'wx', 0o600);
-            try {
-                await file.writeFile(content);
-                await file.sync();
-            }
-            finally {
-                await file.close();
-            }
-            await rename(tmpPath, path);
-        }
-        catch (error) {
-            await rm(tmpPath, { force: true }).catch(() => { });
-            throw error;
-        }
-        await this.syncConfigDir();
+        await writeFileAtomic(this.getStatePath(deviceUuid), content);
     }
     async quarantine(path) {
         await chmod(path, 0o600);
         await rename(path, `${path}.${randomUUID()}.corrupt`);
-        await this.syncConfigDir();
-    }
-    async syncConfigDir() {
-        // Windows cannot open a directory handle to fsync it
-        if (process.platform === 'win32')
-            return;
-        const dir = await open(this.configDir, 'r');
-        try {
-            await dir.sync();
-        }
-        finally {
-            await dir.close();
-        }
+        await syncDirectory(this.configDir);
     }
 }
 //# sourceMappingURL=sync-state-store.js.map

@@ -25,12 +25,14 @@ function parseKeyData(raw) {
 function keyDataMatchesSlot(data, keyId) {
     return String(data.keyId) === String(keyId);
 }
+// getE2EEPublicKeys is requested unparsed, so each key normally arrives as a raw
+// thrift struct keyed by field id ({ 1: version, 2: keyId, ... }), not as a named
+// object. Mirror linejs's own `key.keyId ?? key[2]` so every shape resolves.
 function keyIdOf(key) {
-    if (Array.isArray(key)) {
-        const id = key[2];
-        return typeof id === 'number' || typeof id === 'string' ? id : undefined;
-    }
-    const id = key.keyId;
+    if (!key || typeof key !== 'object')
+        return undefined;
+    const named = key.keyId;
+    const id = named ?? key[2];
     return typeof id === 'number' || typeof id === 'string' ? id : undefined;
 }
 function advertisedKeyIds(keys) {
@@ -43,6 +45,12 @@ function advertisedKeyIds(keys) {
             ids.push(id);
     }
     return ids;
+}
+// True when a usable self-key is already stored under the account MID.
+export async function hasSelfKeyForMid(storage, mid) {
+    if (!mid)
+        return false;
+    return parseKeyData(await storage.get(selfKey(mid))) !== null;
 }
 // Ensures the account's own self-key is addressable by MID for getE2EESelfKeyData,
 // which checks `e2eeKeys:<mid>` before falling back to a live Thrift channel. The

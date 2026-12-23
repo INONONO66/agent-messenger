@@ -162,8 +162,7 @@ export class Processes {
         this.sources.delete(args[1] ?? '')
       }
       child.exit(this.failUnload ? 1 : 0)
-    }
-    else {
+    } else {
       child.output.write(JSON.stringify(this.listing(args[2])))
       child.exit()
     }
@@ -172,10 +171,11 @@ export class Processes {
     const chromium = this.calls.find((call) => call.command === 'chromium')
     const app = chromium?.env?.PULSE_PROP_OVERRIDE?.slice('application.name='.length) ?? 'huddle_test'
     if (kind === 'sinks') return [{ index: 20, name: chromium?.env?.PULSE_SINK ?? 'oni_huddle_rx_test' }]
-    if (kind === 'sources') return [
-      { index: 30, name: chromium?.env?.PULSE_SOURCE ?? 'oni_huddle_mic_test' },
-      ...[...this.sources.values()].map((name, index) => ({ index: 31 + index, name })),
-    ]
+    if (kind === 'sources')
+      return [
+        { index: 30, name: chromium?.env?.PULSE_SOURCE ?? 'oni_huddle_mic_test' },
+        ...[...this.sources.values()].map((name, index) => ({ index: 31 + index, name })),
+      ]
     if (kind === 'source-outputs' && this.missingRecord) return []
     return [{ sink: this.mismatch ? 99 : 20, source: 30, properties: { 'application.name': app } }]
   }
@@ -314,17 +314,23 @@ export class Wire implements CdpWire {
         result = { frameId: 'frame' }
         this.event('Page.frameNavigated', { frame: { id: 'frame', url: request.params?.url } })
         this.event('Network.responseReceived', {
-          frameId: 'frame', type: 'Document', response: { url: request.params?.url, status: this.responseStatus },
+          frameId: 'frame',
+          type: 'Document',
+          response: { url: request.params?.url, status: this.responseStatus },
         })
-        if (this.subframeStatus) this.event('Network.responseReceived', {
-          frameId: 'subframe', type: 'Document', response: { url: 'https://app.slack.com/embed', status: this.subframeStatus },
-        })
+        if (this.subframeStatus)
+          this.event('Network.responseReceived', {
+            frameId: 'subframe',
+            type: 'Document',
+            response: { url: 'https://app.slack.com/embed', status: this.subframeStatus },
+          })
         if (this.redirect) this.event('Page.frameNavigated', { frame: { id: 'frame', url: this.redirect } })
         if (this.serverError) this.main.pageUnavailable = true
         this.mainPage()
-        if (!this.suppressSocket) this.event('Network.webSocketFrameReceived', {
-          response: { opcode: 1, payloadData: '{}' },
-        })
+        if (!this.suppressSocket)
+          this.event('Network.webSocketFrameReceived', {
+            response: { opcode: 1, payloadData: '{}' },
+          })
         break
       case 'Runtime.evaluate':
         result = this.evaluate(z.string().parse(request.params?.expression), request.sessionId)
@@ -350,8 +356,13 @@ export class Wire implements CdpWire {
     const controls = ['headerStart', 'previewMicrophone', 'join', 'microphone', 'useBoth', 'leave'] as const
     this.selected = controls.find((name) => expression.includes(JSON.stringify(huddleSelectors[name])))
     if (this.selected === 'headerStart' && sessionId !== 'session') throw new Error('header click on popup')
-    if (this.selected !== 'headerStart' && this.selected !== 'leave' && !(this.inline && sessionId === 'session') &&
-      !(this.selected === 'useBoth' && this.prePopupConflict) && sessionId !== 'popup') {
+    if (
+      this.selected !== 'headerStart' &&
+      this.selected !== 'leave' &&
+      !(this.inline && sessionId === 'session') &&
+      !(this.selected === 'useBoth' && this.prePopupConflict) &&
+      sessionId !== 'popup'
+    ) {
       throw new Error('popup click on main')
     }
     return { result: { value: { x: 120, y: 80 } } }
@@ -371,20 +382,20 @@ export class Wire implements CdpWire {
         return
       }
       this.popupOpened = true
-      this.receive(JSON.stringify({
-        method: 'Target.targetCreated',
-        params: { targetInfo: { targetId: 'popup-target', openerId: 'target', type: 'page' } },
-      }))
+      this.receive(
+        JSON.stringify({
+          method: 'Target.targetCreated',
+          params: { targetInfo: { targetId: 'popup-target', openerId: 'target', type: 'page' } },
+        }),
+      )
     } else if (this.selected === 'previewMicrophone') {
       this.state.previewMuted = true
       if (this.inline) this.main.previewMuted = true
-    }
-    else if (this.selected === 'join') this.join()
+    } else if (this.selected === 'join') this.join()
     else if (this.selected === 'microphone') {
       this.state.muted = !this.state.muted
       if (this.inline) this.main.muted = this.state.muted
-    }
-    else if (this.selected === 'useBoth') {
+    } else if (this.selected === 'useBoth') {
       if (this.prePopupConflict && sessionId === 'session') {
         this.prePopupConflict = false
         this.main.useBoth = 0
@@ -411,9 +422,13 @@ export class Wire implements CdpWire {
       this.state.useBoth = 1
       this.state.switchDevice = 1
     }
-    this.event('Network.webSocketFrameReceived', {
-      response: { opcode: 1, payloadData: JSON.stringify(this.room) },
-    }, this.inline ? 'session' : 'popup')
+    this.event(
+      'Network.webSocketFrameReceived',
+      {
+        response: { opcode: 1, payloadData: JSON.stringify(this.room) },
+      },
+      this.inline ? 'session' : 'popup',
+    )
   }
   event(method: string, params: object, sessionId = 'session') {
     this.receive(JSON.stringify({ method, params, sessionId }))

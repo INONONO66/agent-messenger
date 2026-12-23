@@ -1,9 +1,11 @@
 import type { WebexMembership, WebexMessage, WebexPerson, WebexSpace } from './types.js';
 interface WebexClientOptions {
     roomResolutionWarningPrefix?: string;
+    platform?: 'webex' | 'webexbot';
 }
 export declare class WebexClient {
     private token;
+    private accountId;
     private deviceUrl;
     private tokenType;
     private buckets;
@@ -12,6 +14,7 @@ export declare class WebexClient {
     private clusteredRoomIds;
     private roomIdLookups;
     private roomResolutionWarningPrefix;
+    private platform;
     constructor(options?: WebexClientOptions);
     login(credentials?: {
         token: string;

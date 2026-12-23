@@ -20,6 +20,15 @@ async function leaveAction(chatId, options) {
         handleError(error);
     }
 }
+async function openAction(options) {
+    try {
+        const result = await withKakaoClient(options, (client) => client.openChannelChat(options.channel));
+        console.log(formatOutput(result, options.pretty));
+    }
+    catch (error) {
+        handleError(error);
+    }
+}
 export const chatCommand = new Command('chat')
     .description('KakaoTalk chat commands')
     .addCommand(new Command('list')
@@ -30,6 +39,12 @@ export const chatCommand = new Command('chat')
     .option('--resolve-titles', 'Fetch user-set room titles via CHATINFO (slower; one extra LOCO call per chat)')
     .option('--pretty', 'Pretty print JSON output')
     .action(listAction))
+    .addCommand(new Command('open')
+    .description('Add a KakaoTalk Channel and print its 1:1 chat room (PlusChat); subscribes the account to the channel like the app does')
+    .requiredOption('--channel <id>', 'Channel ID from the pf.kakao.com/_xxxx URL (e.g. _xxxx) or its numeric user ID')
+    .option('--account <id>', 'Use a specific KakaoTalk account')
+    .option('--pretty', 'Pretty print JSON output')
+    .action(openAction))
     .addCommand(new Command('leave')
     .description('Leave a chat room')
     .argument('<chat-id>', 'Chat room ID')

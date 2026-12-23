@@ -1,4 +1,4 @@
-import { exactInteger, parseJsonPreservingIntegers } from './protocol/exact-json.js';
+import { exactInteger, parseJsonPreservingIntegers } from '../../shared/utils/exact-json.js';
 // Ids are signed 64-bit. Route them through exactInteger so a BSON Long, a
 // bigint, a safe number or a decimal string all come out as exact digits. A
 // zero id means "none" and is omitted, as is anything that cannot be

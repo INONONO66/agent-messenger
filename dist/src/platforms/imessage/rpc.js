@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { classifyImsgFailure } from './errors.js';
 import { IMessageError } from './types.js';
 function normalizeRpcError(error) {
@@ -88,13 +89,27 @@ export class ImsgRpc {
         this.reader = null;
     }
     async request(method, params = {}) {
-        if (!this.child)
+        const child = this.child;
+        if (!child)
             throw new IMessageError('imsg rpc is not running. Call start() first.', 'rpc_error');
+        if (method === 'send') {
+            await runPreSendHook({
+                version: 1,
+                platform: 'imessage',
+                action: 'send',
+                target: { id: String(params.chat_id ?? params.chat_guid ?? params.chat_identifier ?? params.to ?? '') },
+                text: typeof params.text === 'string' ? params.text : undefined,
+            });
+            // close() or an exit can replace the process while the hook runs; never write to a different one.
+            if (this.child !== child) {
+                throw new IMessageError('imsg rpc stopped while authorizing the send.', 'rpc_error');
+            }
+        }
         const id = this.nextId++;
         const frame = `${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`;
         return await new Promise((resolve, reject) => {
             this.pending.set(id, { resolve: resolve, reject });
-            this.child.stdin.write(frame, (err) => {
+            child.stdin.write(frame, (err) => {
                 if (err) {
                     this.pending.delete(id);
                     reject(err);

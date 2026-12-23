@@ -5,12 +5,14 @@ interface ChannelBotFileUrlResponse {
 }
 export declare class ChannelBotClient {
     private accessKey;
+    private accountId;
     private accessSecret;
     private rateLimitRemaining;
     private rateLimitResetAt;
     login(credentials?: {
         accessKey: string;
         accessSecret: string;
+        workspaceId?: string;
     }): Promise<this>;
     private ensureAuth;
     static wrapTextInBlocks: typeof wrapTextInBlocks;

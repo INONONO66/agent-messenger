@@ -8,7 +8,11 @@ export async function getClient(options) {
         console.log(formatOutput({ error: 'No credentials. Run "auth set <access-key> <access-secret>" first.' }, options.pretty));
         process.exit(1);
     }
-    return new ChannelBotClient().login({ accessKey: creds.access_key, accessSecret: creds.access_secret });
+    return new ChannelBotClient().login({
+        accessKey: creds.access_key,
+        accessSecret: creds.access_secret,
+        workspaceId: creds.workspace_id,
+    });
 }
 export async function getCurrentWorkspace(options) {
     if (options.workspace)

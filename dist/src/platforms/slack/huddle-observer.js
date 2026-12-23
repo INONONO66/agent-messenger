@@ -22,7 +22,11 @@ const Binding = z.object({ name: z.literal('huddleState'), payload: z.string() }
 const PageState = JsonText.pipe(HuddleSnapshot);
 const Frame = z.object({ response: z.object({ opcode: z.number(), payloadData: z.string() }) });
 const Navigation = z.object({ frame: z.object({ id: z.string(), url: z.string(), parentId: z.string().optional() }) });
-const Response = z.object({ frameId: z.string(), response: z.object({ url: z.string(), status: z.number() }), type: z.string() });
+const Response = z.object({
+    frameId: z.string(),
+    response: z.object({ url: z.string(), status: z.number() }),
+    type: z.string(),
+});
 /** Room evidence and peer tiles are both required; silence/mute is never departure. */
 export class HuddleObserver {
     input;
@@ -102,7 +106,9 @@ export class HuddleObserver {
             }
             case 'Network.responseReceived': {
                 const response = Response.safeParse(params);
-                if (source === 'main' && response.success && response.data.frameId === this.mainFrameId &&
+                if (source === 'main' &&
+                    response.success &&
+                    response.data.frameId === this.mainFrameId &&
                     response.data.type === 'Document' &&
                     response.data.response.status >= 400) {
                     throw new SlackHuddleError('voice_join_failed', 'page_unavailable');
@@ -119,9 +125,9 @@ export class HuddleObserver {
                         const url = new URL(navigation.frame.url);
                         if (url.origin !== 'https://app.slack.com' ||
                             url.pathname !== `/client/${this.input.workspaceId}/${this.input.channelId}`) {
-                            const reason = url.origin === 'https://app.slack.com' &&
-                                url.pathname.startsWith(`/client/${this.input.workspaceId}/`)
-                                ? 'navigation_changed' : 'page_unavailable:signin';
+                            const reason = url.origin === 'https://app.slack.com' && url.pathname.startsWith(`/client/${this.input.workspaceId}/`)
+                                ? 'navigation_changed'
+                                : 'page_unavailable:signin';
                             throw new SlackHuddleError('voice_join_failed', reason);
                         }
                     }
@@ -269,15 +275,17 @@ export class HuddleObserver {
     }
     speakerPresent() {
         const { speakerId, seatId } = this.input;
-        return !!this.room && this.snapshot?.peers.includes(speakerId) === true &&
+        return (!!this.room &&
+            this.snapshot?.peers.includes(speakerId) === true &&
             this.room.room.participants.includes(speakerId) &&
-            this.snapshot.peers.includes(seatId) && this.room.room.participants.includes(seatId);
+            this.snapshot.peers.includes(seatId) &&
+            this.room.room.participants.includes(seatId));
     }
     previewReady() {
         const owner = this.popup ?? this.main;
-        return owner?.url.startsWith(`https://app.slack.com/client/${this.input.workspaceId}/${this.input.channelId}`) === true &&
-            (owner.join > 0 || owner.useBoth > 0 || owner.switchDevice > 0 || owner.confirmation > 0 ||
-                owner.preview > 0);
+        return (owner?.url.startsWith(`https://app.slack.com/client/${this.input.workspaceId}/${this.input.channelId}`) ===
+            true &&
+            (owner.join > 0 || owner.useBoth > 0 || owner.switchDevice > 0 || owner.confirmation > 0 || owner.preview > 0));
     }
     joined() {
         const state = this.snapshot;

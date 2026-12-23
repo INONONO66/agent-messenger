@@ -4,7 +4,12 @@ import WebSocket from 'ws'
 
 import type { DiscordBotClient } from './client'
 import type { DiscordBotListenerEventMap, DiscordGatewayGenericEvent } from './types'
-import { DiscordGatewayOpcode, DiscordIntent, DiscordVoiceServerUpdateSchema, DiscordVoiceStateUpdateSchema } from './types'
+import {
+  DiscordGatewayOpcode,
+  DiscordIntent,
+  DiscordVoiceServerUpdateSchema,
+  DiscordVoiceStateUpdateSchema,
+} from './types'
 
 const GATEWAY_URL = 'wss://gateway.discord.gg/?v=10&encoding=json'
 const GATEWAY_QUERY = '?v=10&encoding=json'
@@ -180,23 +185,25 @@ export class DiscordBotListener {
   }
 
   botUserId(): string | undefined {
-    return this.readySocket === this.ws && this.ws?.readyState === WebSocket.OPEN
-      ? this.cachedUser?.id
-      : undefined
+    return this.readySocket === this.ws && this.ws?.readyState === WebSocket.OPEN ? this.cachedUser?.id : undefined
   }
 
   sendVoiceState(guildId: string, channelId: string | null, selfMute: boolean, selfDeaf: boolean): boolean {
     if (!this.botUserId()) return false
-    this.ws?.send(JSON.stringify({
-      op: DiscordGatewayOpcode.VoiceStateUpdate,
-      d: { guild_id: guildId, channel_id: channelId, self_mute: selfMute, self_deaf: selfDeaf },
-    }))
+    this.ws?.send(
+      JSON.stringify({
+        op: DiscordGatewayOpcode.VoiceStateUpdate,
+        d: { guild_id: guildId, channel_id: channelId, self_mute: selfMute, self_deaf: selfDeaf },
+      }),
+    )
     return true
   }
 
   registerVoiceTeardown(destroy: () => void): () => void {
     this.voiceTeardowns.add(destroy)
-    return () => { this.voiceTeardowns.delete(destroy) }
+    return () => {
+      this.voiceTeardowns.delete(destroy)
+    }
   }
 
   private destroyVoice(): void {

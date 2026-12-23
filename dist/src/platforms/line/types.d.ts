@@ -39,6 +39,7 @@ export interface LineMessage {
     text: string | null;
     decryption_error?: LineDecryptionError;
     content_type: string;
+    reply_to_message_id?: string;
     sent_at: string;
 }
 export interface LineDecryptionError {
@@ -50,6 +51,57 @@ export interface LineSendResult {
     chat_id: string;
     message_id: string;
     sent_at: string;
+}
+export interface LinePost {
+    post_id: string;
+    chat_id: string;
+    author_id: string;
+    author_name?: string;
+    text: string;
+    media: LinePostMedia[];
+    created_at: string;
+}
+export interface LinePostMedia {
+    type: string;
+    object_id: string;
+    service_name: string;
+    obs_namespace: string;
+    width?: number;
+    height?: number;
+}
+export interface LineAlbum {
+    album_id: string;
+    chat_id: string;
+    title: string;
+    photo_count?: number;
+    owner_id: string;
+    created_at: string;
+    updated_at: string;
+}
+export interface LineAlbumPhoto {
+    photo_id: string;
+    object_id: string;
+    owner_id: string;
+    width?: number;
+    height?: number;
+    created_at: string;
+}
+export interface LineDownloadedFile {
+    object_id: string;
+    path: string;
+    content_type: string;
+    size: number;
+}
+export interface LineMessageMedia {
+    message_id: string;
+    content_type: string;
+    data: Uint8Array;
+    mimeType: string;
+    fileName?: string;
+}
+export interface LineMessageMediaError {
+    message_id: string;
+    error: string;
 }
 export interface LineProfile {
     mid: string;
@@ -128,6 +180,7 @@ export declare const LineMessageSchema: z.ZodObject<{
         message: z.ZodString;
     }, z.core.$strip>>;
     content_type: z.ZodString;
+    reply_to_message_id: z.ZodOptional<z.ZodString>;
     sent_at: z.ZodString;
 }, z.core.$strip>;
 export declare const LineProfileSchema: z.ZodObject<{
@@ -157,6 +210,7 @@ export interface LinePushMessageEvent {
     decryption_error?: LineDecryptionError;
     content_type: string;
     content_metadata: Record<string, string>;
+    reply_to_message_id?: string;
     sent_at: string;
 }
 export interface LinePushGenericEvent {

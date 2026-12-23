@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, mock, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, it, spyOn } from 'bun:test'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BSON, Long } from 'bson'
 
+import * as hooks from '@/shared/pre-send-hook'
+
 import { KakaoTalkClient, KakaoTalkError } from './client'
+import { KakaoCredentialManager } from './credential-manager'
 import { LocoPacketTimeoutError } from './protocol/connection'
 
 // Mock LocoSession at module level
@@ -224,6 +227,49 @@ describe('KakaoTalkClient', () => {
       expect(error).toMatchObject({ code: 'invalid_access_token', serverStatus: -950 })
       expect(mockGetChatList).not.toHaveBeenCalled()
       expect(mockClose).toHaveBeenCalledTimes(1)
+    })
+
+    async function invalidAccessTokenMessageFor(accountId: string, authMethod: 'login' | 'extract'): Promise<string> {
+      const manager = new KakaoCredentialManager(configDir)
+      const now = new Date().toISOString()
+      for (const id of ['current-account', accountId]) {
+        await manager.setAccount({
+          account_id: id,
+          oauth_token: `${id}-token`,
+          user_id: id,
+          refresh_token: `${id}-refresh`,
+          device_uuid: `${id}-device`,
+          device_type: 'tablet',
+          auth_method: id === accountId ? authMethod : 'login',
+          created_at: now,
+          updated_at: now,
+        })
+      }
+      mockLogin.mockRejectedValue(
+        Object.assign(new Error('KakaoTalk LOGINLIST invalid access token (status -950)'), {
+          code: 'invalid_access_token',
+          serverStatus: -950,
+        }),
+      )
+      const client = await new KakaoTalkClient().login(undefined, accountId)
+
+      const error = await client.getChats().catch((cause: unknown) => cause)
+      expect(error).toMatchObject({ code: 'invalid_access_token', serverStatus: -950 })
+      return (error as Error).message
+    }
+
+    it('names the selected account in the invalid_access_token recovery command', async () => {
+      const message = await invalidAccessTokenMessageFor('selected-account', 'login')
+
+      expect(message).toContain('agent-kakaotalk auth refresh --account selected-account')
+      expect(message).toContain('agent-kakaotalk auth login')
+    })
+
+    it('points an extracted desktop credential at auth login instead of auth refresh', async () => {
+      const message = await invalidAccessTokenMessageFor('desktop-account', 'extract')
+
+      expect(message).toContain('agent-kakaotalk auth login')
+      expect(message).not.toContain('auth refresh')
     })
 
     it('preserves other typed LOGINLIST rejections', async () => {
@@ -3620,6 +3666,10 @@ describe('KakaoTalkClient', () => {
 
   describe('sendTyping', () => {
     it('forwards parsed chatId to session.sendTyping and reports success on statusCode 0', async () => {
+      mockLogin.mockResolvedValue({
+        ...DEFAULT_LOGIN_RESULT,
+        chatDatas: [{ c: 12345, t: 'MultiChat', k: [], i: [], a: 1, n: 0, o: 1700000000, l: null }],
+      })
       mockSendTyping.mockResolvedValueOnce({ statusCode: 0, body: {} })
       const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
 
@@ -3647,12 +3697,165 @@ describe('KakaoTalkClient', () => {
       client.close()
     })
 
+    it('resolves the open chat link id from LOGINLIST when the caller omits it', async () => {
+      mockLogin.mockResolvedValue({
+        ...DEFAULT_LOGIN_RESULT,
+        chatDatas: [{ c: 500, t: 'OM', li: makeLong(7777), k: [], i: [], a: 1, n: 0, o: 1700000000, l: null }],
+      })
+      mockSendTyping.mockResolvedValueOnce({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      await client.sendTyping('500')
+
+      const [, linkIdArg] = mockSendTyping.mock.calls[0] as [unknown, { toString(): string }]
+      expect(linkIdArg.toString()).toBe('7777')
+      expect(mockGetChannelInfo).not.toHaveBeenCalled()
+
+      client.close()
+    })
+
+    it('resolves the link id via CHATINFO once and reuses it for later pulses', async () => {
+      mockGetChannelInfo.mockResolvedValue({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } },
+      })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      await client.sendTyping('500')
+      await client.sendTyping('500')
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(1)
+      expect(mockSendTyping).toHaveBeenCalledTimes(2)
+      for (const call of mockSendTyping.mock.calls) {
+        expect((call as unknown as [unknown, { toString(): string }])[1].toString()).toBe('8888')
+      }
+
+      client.close()
+    })
+
+    it('sends the pulse without a link id when CHATINFO fails for a room missing from LOGINLIST', async () => {
+      mockGetChannelInfo.mockRejectedValueOnce(new Error('LOCO packet timeout: CHATINFO (15000ms)'))
+      mockGetChannelInfo.mockResolvedValueOnce({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } },
+      })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      const result = await client.sendTyping('500')
+
+      expect(result).toEqual({ success: true, status_code: 0, chat_id: '500' })
+      expect((mockSendTyping.mock.calls[0] as unknown[])[1]).toBeUndefined()
+
+      // The failed lookup is not cached, so the next pulse retries it.
+      await client.sendTyping('500')
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(2)
+      expect((mockSendTyping.mock.calls[1] as unknown as [unknown, { toString(): string }])[1].toString()).toBe('8888')
+
+      client.close()
+    })
+
+    it('ignores a CHATINFO link id when the room is a regular chat', async () => {
+      mockGetChannelInfo.mockResolvedValueOnce({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'MultiChat', li: 8888, chatMetas: [] } },
+      })
+      mockSendTyping.mockResolvedValueOnce({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      await client.sendTyping('500')
+
+      expect((mockSendTyping.mock.calls[0] as unknown[])[1]).toBeUndefined()
+
+      client.close()
+    })
+
+    it('shares one pending CHATINFO lookup between overlapping pulses', async () => {
+      const chatInfo = Promise.withResolvers<unknown>()
+      const lookupStarted = Promise.withResolvers<void>()
+      mockGetChannelInfo.mockImplementation(() => {
+        lookupStarted.resolve()
+        return chatInfo.promise
+      })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      const first = client.sendTyping('500')
+      const second = client.sendTyping('500')
+      // Once the first pulse is in CHATINFO, drain microtasks so the second
+      // pulse (waiting on the same session) reaches the lookup too.
+      await lookupStarted.promise
+      await new Promise((resolve) => setImmediate(resolve))
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(1)
+      expect(mockSendTyping).not.toHaveBeenCalled()
+
+      chatInfo.resolve({ statusCode: 0, body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } } })
+      await Promise.all([first, second])
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(1)
+      expect(mockSendTyping).toHaveBeenCalledTimes(2)
+      for (const call of mockSendTyping.mock.calls) {
+        expect((call as unknown as [unknown, { toString(): string }])[1].toString()).toBe('8888')
+      }
+
+      client.close()
+    })
+
+    it('does not let a lookup pending across LEAVE repopulate the link id cache', async () => {
+      const staleChatInfo = Promise.withResolvers<unknown>()
+      const lookupStarted = Promise.withResolvers<void>()
+      mockGetChannelInfo.mockImplementationOnce(() => {
+        lookupStarted.resolve()
+        return staleChatInfo.promise
+      })
+      mockGetChannelInfo.mockResolvedValueOnce({
+        statusCode: 0,
+        body: { chatInfo: { chatId: 500, type: 'OM', li: 9999, chatMetas: [] } },
+      })
+      mockLeaveChat.mockResolvedValueOnce({ statusCode: 0, body: {} })
+      mockSendTyping.mockResolvedValue({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      const pulse = client.sendTyping('500')
+      await lookupStarted.promise
+      await client.leaveChat('500')
+      staleChatInfo.resolve({ statusCode: 0, body: { chatInfo: { chatId: 500, type: 'OM', li: 8888, chatMetas: [] } } })
+      await pulse
+
+      await client.sendTyping('500')
+
+      expect(mockGetChannelInfo).toHaveBeenCalledTimes(2)
+      expect((mockSendTyping.mock.calls[1] as unknown as [unknown, { toString(): string }])[1].toString()).toBe('9999')
+
+      client.close()
+    })
+
+    it('prefers an explicit linkId without resolving one', async () => {
+      mockLogin.mockResolvedValue({
+        ...DEFAULT_LOGIN_RESULT,
+        chatDatas: [{ c: 500, t: 'OM', li: makeLong(7777), k: [], i: [], a: 1, n: 0, o: 1700000000, l: null }],
+      })
+      mockSendTyping.mockResolvedValueOnce({ statusCode: 0, body: {} })
+      const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
+
+      await client.sendTyping('500', { linkId: '4242' })
+
+      const [, linkIdArg] = mockSendTyping.mock.calls[0] as [unknown, { toString(): string }]
+      expect(linkIdArg.toString()).toBe('4242')
+      expect(mockGetChannelInfo).not.toHaveBeenCalled()
+
+      client.close()
+    })
+
     it('throws KakaoTalkError(send_typing_failed) on transport-level failure (non-zero statusCode)', async () => {
       mockSendTyping.mockResolvedValueOnce({ statusCode: -100, body: {} })
       const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
 
       try {
-        await client.sendTyping('12345')
+        await client.sendTyping('100')
         throw new Error('expected to throw')
       } catch (e) {
         expect(e).toBeInstanceOf(KakaoTalkError)
@@ -3667,7 +3870,7 @@ describe('KakaoTalkClient', () => {
       const client = await new KakaoTalkClient().login({ oauthToken: 'token', userId: 'user1', deviceUuid: 'device1' })
 
       try {
-        await client.sendTyping('12345')
+        await client.sendTyping('100')
         throw new Error('expected to throw')
       } catch (e) {
         expect(e).toBeInstanceOf(KakaoTalkError)
@@ -4646,6 +4849,165 @@ describe('KakaoTalkClient', () => {
       // after the captured onClose handler invalidated this.state.
       expect(mockLogin).toHaveBeenCalledTimes(2)
 
+      client.close()
+    })
+  })
+
+  describe('openChannelChat', () => {
+    const mockFetch = mock((_url: string, _init?: RequestInit) => Promise.resolve(new Response()))
+
+    beforeEach(() => {
+      mockFetch.mockReset()
+      globalThis.fetch = mockFetch as unknown as typeof fetch
+    })
+
+    function channelProfile(id: number, name: string): Response {
+      return new Response(JSON.stringify({ cards: [{ key: 'brand' }, { key: 'profile', profile: { id, name } }] }))
+    }
+
+    async function loggedInClient(): Promise<KakaoTalkClient> {
+      return new KakaoTalkClient().login({
+        oauthToken: 'mytoken',
+        userId: 'user42',
+        deviceUuid: 'device1',
+        deviceType: 'tablet',
+      })
+    }
+
+    it('resolves the channel, adds it, and returns the PlusChat id without losing 64-bit precision', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+        .mockResolvedValueOnce(
+          new Response(
+            '{"status":0,"friend":{"userId":380397817,"nickName":"Snapsun","directChatId":9007199254740993}}',
+          ),
+        )
+
+      const client = await loggedInClient()
+      const result = await client.openChannelChat('_pxaZxeb')
+
+      expect(result).toEqual({ chat_id: '9007199254740993', channel_user_id: '380397817', channel_name: 'Snapsun' })
+      expect(mockFetch.mock.calls[0][0]).toBe('https://pf.kakao.com/rocket-web/web/v2/profiles/_pxaZxeb')
+      expect(mockFetch.mock.calls[1][0]).toBe('https://katalk.kakao.com/android/friends/add/380397817.json?pa=')
+      const headers = mockFetch.mock.calls[1][1]?.headers as Record<string, string>
+      expect(headers.Authorization).toBe('mytoken-device1')
+      client.close()
+    })
+
+    it('checks a numeric user ID against the channel profile before adding it', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(25411718, 'Kakao'))
+        .mockResolvedValueOnce(new Response('{"status":0,"friend":{"directChatId":4749795657349314}}'))
+
+      const client = await loggedInClient()
+      const result = await client.openChannelChat('25411718')
+
+      expect(mockFetch.mock.calls[0][0]).toBe('https://pf.kakao.com/rocket-web/web/v2/profiles/25411718')
+      expect(result).toEqual({ chat_id: '4749795657349314', channel_user_id: '25411718', channel_name: 'Kakao' })
+      client.close()
+    })
+
+    it('throws channel_not_found and adds nothing when the channel profile does not exist', async () => {
+      mockFetch.mockResolvedValueOnce(new Response('{}', { status: 404 }))
+
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('_missing')).rejects.toMatchObject({ code: 'channel_not_found' })
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      client.close()
+    })
+
+    it.each([429, 503])(
+      'throws channel_lookup_failed and adds nothing when the profile lookup returns HTTP %d',
+      async (status) => {
+        mockFetch.mockResolvedValueOnce(new Response('', { status }))
+
+        const client = await loggedInClient()
+        const error = await client.openChannelChat('_pxaZxeb').catch((e: unknown) => e)
+        expect(error).toMatchObject({ code: 'channel_lookup_failed' })
+        expect((error as Error).message).toContain(`HTTP ${status}`)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        client.close()
+      },
+    )
+
+    it('asks the pre-send hook before adding the channel and adds nothing when it denies', async () => {
+      // given
+      mockFetch.mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+      const events: hooks.PreSendEvent[] = []
+      const hook = spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+        events.push(event)
+        throw new hooks.PreSendDeniedError('Outbound policy denied')
+      })
+      const client = await loggedInClient()
+
+      try {
+        // when
+        const pending = client.openChannelChat('_pxaZxeb')
+
+        // then
+        await expect(pending).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+        expect(events).toEqual([
+          {
+            version: 1,
+            platform: 'kakaotalk',
+            account: 'user42',
+            action: 'join',
+            target: { id: '380397817', kind: 'channel' },
+          },
+        ])
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+      } finally {
+        hook.mockRestore()
+        client.close()
+      }
+    })
+
+    it('throws client_closed without any request when the client was closed before the call', async () => {
+      const client = await loggedInClient()
+      client.close()
+
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'client_closed' })
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it('throws client_closed and adds nothing when the client is closed during the profile lookup', async () => {
+      const client = await loggedInClient()
+      mockFetch.mockImplementationOnce(async () => {
+        client.close()
+        return channelProfile(380397817, 'Snapsun')
+      })
+
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'client_closed' })
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('throws invalid_channel without any request for a malformed channel', async () => {
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('pf.kakao.com/_x')).rejects.toMatchObject({ code: 'invalid_channel' })
+      expect(mockFetch).not.toHaveBeenCalled()
+      client.close()
+    })
+
+    it('throws add_channel_failed with the server status when the add is rejected', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+        .mockResolvedValueOnce(new Response('{"status":-950}'))
+
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({
+        code: 'add_channel_failed',
+        serverStatus: -950,
+      })
+      client.close()
+    })
+
+    it('throws channel_chat_missing when the add response has no room', async () => {
+      mockFetch
+        .mockResolvedValueOnce(channelProfile(380397817, 'Snapsun'))
+        .mockResolvedValueOnce(new Response('{"status":0,"friend":{"directChatId":0}}'))
+
+      const client = await loggedInClient()
+      await expect(client.openChannelChat('_pxaZxeb')).rejects.toMatchObject({ code: 'channel_chat_missing' })
       client.close()
     })
   })

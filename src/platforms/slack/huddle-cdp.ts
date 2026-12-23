@@ -116,7 +116,10 @@ export class HuddleCdp {
     })
     const parsed = schema.safeParse(value)
     if (!parsed.success) {
-      throw new SlackHuddleError('voice_join_failed', `cdp_result_invalid:${method}${options.step ? `:${options.step}` : ''}`)
+      throw new SlackHuddleError(
+        'voice_join_failed',
+        `cdp_result_invalid:${method}${options.step ? `:${options.step}` : ''}`,
+      )
     }
     return parsed.data
   }

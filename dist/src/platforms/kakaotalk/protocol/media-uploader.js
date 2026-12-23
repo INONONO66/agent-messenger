@@ -1,4 +1,5 @@
 import { Long } from 'bson';
+import { runPreSendHook } from '../../../shared/pre-send-hook.js';
 import { MCCMNC, getLocoDeviceConfig } from './config.js';
 import { LocoConnection } from './connection.js';
 const DEFAULT_NETWORK_TYPE = 0;
@@ -25,6 +26,13 @@ export async function uploadMultiMediaEntry(opts) {
 }
 async function runPostStreamComplete(opts, opcode) {
     const device = getLocoDeviceConfig(opts.deviceType);
+    await runPreSendHook({
+        version: 1,
+        platform: 'kakaotalk',
+        action: 'upload',
+        account: opts.userId,
+        target: { id: opts.chatId.toString() },
+    });
     const conn = new LocoConnection();
     await conn.connectSecure(opts.shipHost, opts.shipPort);
     const totalSize = opts.data.byteLength;

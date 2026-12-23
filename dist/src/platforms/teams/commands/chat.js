@@ -89,6 +89,7 @@ export async function getAction(chatId, messageId, options) {
             html: message.html,
             files: message.files,
             timestamp: message.timestamp,
+            reply_to_message_id: message.reply_to_message_id,
         };
         console.log(formatOutput(output, options.pretty));
     }
@@ -111,7 +112,9 @@ export async function sendAction(chatId, content, options) {
             accountType: cred.accountType,
             region: cred.region,
         });
-        const message = await client.sendChatMessage(chatId, content, format);
+        const message = options.replyTo !== undefined
+            ? await client.sendChatMessage(chatId, content, format, { replyTo: options.replyTo })
+            : await client.sendChatMessage(chatId, content, format);
         const output = {
             ...message,
             raw: undefined,
@@ -120,6 +123,27 @@ export async function sendAction(chatId, content, options) {
             timestamp: message.timestamp,
         };
         console.log(formatOutput(output, options.pretty));
+    }
+    catch (error) {
+        handleError(error);
+    }
+}
+export async function typingAction(chatId, options) {
+    try {
+        const credManager = new TeamsCredentialManager();
+        const cred = await credManager.getTokenWithExpiry();
+        if (!cred) {
+            console.log(formatOutput({ error: 'Not authenticated. Run "auth extract" first.' }, options.pretty));
+            process.exit(1);
+        }
+        const client = await new TeamsClient().login({
+            token: cred.token,
+            tokenExpiresAt: cred.tokenExpiresAt,
+            accountType: cred.accountType,
+            region: cred.region,
+        });
+        await client.sendChatTyping(chatId);
+        console.log(formatOutput({ success: true, chat_id: chatId }, options.pretty));
     }
     catch (error) {
         handleError(error);
@@ -188,8 +212,14 @@ export const chatCommand = new Command('chat')
     .argument('<chat-id>', 'Chat ID')
     .argument('<content>', 'Message content')
     .option('--format <format>', 'Message format: text, markdown, or html', 'text')
+    .option('--reply-to <message-id>', 'Send as a quoted reply to this message ID')
     .option('--pretty', 'Pretty print JSON output')
     .action(sendAction))
+    .addCommand(new Command('typing')
+    .description('Send one typing-indicator pulse to a chat (it expires on its own; repeat while composing)')
+    .argument('<chat-id>', 'Chat ID')
+    .option('--pretty', 'Pretty print JSON output')
+    .action(typingAction))
     .addCommand(new Command('edit')
     .description('Edit a message in a chat (your own messages only)')
     .argument('<chat-id>', 'Chat ID')

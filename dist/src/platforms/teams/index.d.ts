@@ -5,6 +5,6 @@ export { completeDeviceCode, loginWithDeviceCode, PendingApprovalError, refreshD
 export type { DeviceCodePrompt, DeviceLoginResult } from './device-login.js';
 export { TeamsListener } from './listener.js';
 export { TeamsAuthCapabilityError, TeamsError } from './types.js';
-export type { TeamsAccount, TeamsAccountType, TeamsChannel, TeamsConfig, TeamsConfigLegacy, TeamsCredentials, TeamsFile, TeamsListenerEventMap, TeamsMention, TeamsMessage, TeamsMessageFormat, TeamsRealtimeMessage, TeamsReaction, TeamsSearchResult, TeamsTeam, TeamsTrouterGenericEvent, TeamsUser, } from './types.js';
+export type { TeamsAccount, TeamsAccountType, TeamsChannel, TeamsConfig, TeamsConfigLegacy, TeamsCredentials, TeamsFile, TeamsListenerEventMap, TeamsMention, TeamsMessage, TeamsMessageFormat, TeamsRealtimeMessage, TeamsReaction, TeamsSearchResult, TeamsTeam, TeamsTrouterGenericEvent, TeamsTypingEvent, TeamsUser, } from './types.js';
 export { TeamsAccountSchema, TeamsAccountTypeSchema, TeamsChannelSchema, TeamsConfigLegacySchema, TeamsConfigSchema, TeamsCredentialsSchema, TeamsFileSchema, TeamsMessageSchema, TeamsReactionSchema, TeamsSearchResultSchema, TeamsTeamSchema, TeamsUserSchema, } from './types.js';
 //# sourceMappingURL=index.d.ts.map

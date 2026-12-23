@@ -85,10 +85,9 @@ export async function createHuddleAudio(key, onFailure, processes = new HuddlePr
         closed = (async () => {
             if (previousDefaultSource) {
                 try {
-                    if (await defaultSource(processes) === devices.microphone) {
+                    if ((await defaultSource(processes)) === devices.microphone) {
                         const previousAvailable = !previousDefaultSource.startsWith('oni_huddle_mic_') ||
-                            Devices.parse(JSON.parse(await processes.command('pactl', ['--format=json', 'list', 'sources'])))
-                                .some((source) => source.name === previousDefaultSource);
+                            Devices.parse(JSON.parse(await processes.command('pactl', ['--format=json', 'list', 'sources']))).some((source) => source.name === previousDefaultSource);
                         if (previousAvailable)
                             await processes.command('pactl', ['set-default-source', previousDefaultSource]);
                     }
@@ -219,7 +218,7 @@ export async function createHuddleAudio(key, onFailure, processes = new HuddlePr
                     if (await routes())
                         return;
                     for await (const event of subscription.output) {
-                        if (event.toString().includes('source-output') && await routes())
+                        if (event.toString().includes('source-output') && (await routes()))
                             return;
                     }
                     throw new SlackHuddleError('voice_join_failed', 'audio_device_mismatch');

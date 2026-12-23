@@ -1,3 +1,4 @@
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { WeChatBotError } from './types.js';
 const BASE_URL = 'https://api.weixin.qq.com';
 const MAX_RETRIES = 3;
@@ -72,6 +73,14 @@ export class WeChatBotClient {
         }
     }
     async sendTextMessage(openId, text) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'wechatbot',
+            action: 'send',
+            target: { id: openId },
+            account: this.appId ?? undefined,
+            text,
+        });
         await this.request('POST', '/cgi-bin/message/custom/send', {
             touser: openId,
             msgtype: 'text',
@@ -79,6 +88,13 @@ export class WeChatBotClient {
         });
     }
     async sendImageMessage(openId, mediaId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'wechatbot',
+            action: 'send',
+            target: { id: openId },
+            account: this.appId ?? undefined,
+        });
         await this.request('POST', '/cgi-bin/message/custom/send', {
             touser: openId,
             msgtype: 'image',
@@ -86,6 +102,14 @@ export class WeChatBotClient {
         });
     }
     async sendNewsMessage(openId, articles) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'wechatbot',
+            action: 'send',
+            target: { id: openId },
+            account: this.appId ?? undefined,
+            text: articles.map((article) => [article.title, article.description].filter(Boolean).join('\n')).join('\n'),
+        });
         await this.request('POST', '/cgi-bin/message/custom/send', {
             touser: openId,
             msgtype: 'news',
@@ -93,6 +117,16 @@ export class WeChatBotClient {
         });
     }
     async sendTemplateMessage(openId, templateId, data, url) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'wechatbot',
+            action: 'send',
+            target: { id: openId },
+            account: this.appId ?? undefined,
+            text: Object.values(data)
+                .map((field) => field.value)
+                .join('\n'),
+        });
         return this.request('POST', '/cgi-bin/message/template/send', {
             touser: openId,
             template_id: templateId,
@@ -105,6 +139,13 @@ export class WeChatBotClient {
         return result.template_list;
     }
     async deleteTemplate(templateId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'wechatbot',
+            action: 'delete',
+            target: { id: templateId },
+            account: this.appId ?? undefined,
+        });
         await this.request('POST', '/cgi-bin/template/del_private_template', {
             template_id: templateId,
         });

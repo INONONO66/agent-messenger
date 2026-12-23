@@ -107,7 +107,9 @@ export class HuddleProcesses {
         try {
             const result = await child.exited;
             if (failed || result.code !== 0) {
-                const unsupported = !failed && command === 'pactl' && args[0] === 'get-default-source' &&
+                const unsupported = !failed &&
+                    command === 'pactl' &&
+                    args[0] === 'get-default-source' &&
                     /(?:unknown|invalid|unrecognized) command/i.test(errors);
                 throw new SlackHuddleError('voice_join_failed', unsupported ? 'audio_command_unsupported' : 'audio_command_failed');
             }

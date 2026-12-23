@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, resolve } from 'node:path';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { escapeHtml, markdownToHtml } from '../../shared/utils/markdown-to-html.js';
 import { SUBSTRATE_SEARCH_URL } from './app-config.js';
 import { TeamsCredentialManager } from './credential-manager.js';
 import { TeamsGraph, graphMessage, graphTeam, graphChannel, graphUser, graphFile, segment } from './graph.js';
 import { sanitizeTeamsHtml } from './html-sanitizer.js';
-import { parseTeamsContent, teamsHtmlToText } from './message-content.js';
+import { parseTeamsContent, quotedMessageId, TEAMS_REPLY_ITEMTYPE, teamsHtmlToText } from './message-content.js';
 import { TeamsTokenProvider } from './token-provider.js';
 import { TeamsAuthCapabilityError, TeamsError } from './types.js';
 const PERSONAL_MSG_API_BASE = 'https://msgapi.teams.live.com/v1';
@@ -255,7 +256,19 @@ function formatContent(content, format) {
         return sanitizeTeamsHtml(content);
     return format === 'markdown' ? markdownToHtml(content) : escapeHtml(content).replace(/\r?\n/g, '<br>');
 }
+// Teams renders this blockquote as a native quoted reply card linked to the original message.
+function quoteBlock(message) {
+    const id = escapeHtml(message.id);
+    // Chat Service reports senders as contact URLs ending in the MRI (e.g. .../contacts/8:orgid:<uuid>).
+    const mri = escapeHtml(message.author.id.slice(message.author.id.lastIndexOf('/') + 1));
+    return (`<blockquote itemscope itemtype="${TEAMS_REPLY_ITEMTYPE}" itemid="${id}">` +
+        `<strong itemprop="mri" itemid="${mri}">${escapeHtml(message.author.displayName)}</strong>` +
+        `<span itemprop="time" itemid="${id}"></span>` +
+        `<p itemprop="preview">${escapeHtml(message.content)}</p>` +
+        `</blockquote>`);
+}
 function toChatMessage(message, chatId) {
+    const replyToMessageId = message.content ? quotedMessageId(message.content) : undefined;
     return {
         id: message.id,
         channel_id: chatId,
@@ -265,6 +278,7 @@ function toChatMessage(message, chatId) {
         },
         ...parseTeamsContent(message.content, { messagetype: message.messagetype, properties: message.properties }),
         timestamp: message.composetime ?? message.originalarrivaltime ?? '',
+        ...(replyToMessageId ? { reply_to_message_id: replyToMessageId } : {}),
         raw_content: message.content ?? '',
         content_type: message.messagetype ?? '',
         mentions: parsePropertyArray(message.properties?.mentions),
@@ -319,6 +333,10 @@ export class TeamsClient {
     globalRateLimitUntil = 0;
     constructor(credManager = new TeamsCredentialManager()) {
         this.credManager = credManager;
+    }
+    // A hooks.json beside injected credentials runs in addition to the shared hook.
+    runHook(event) {
+        return runPreSendHook(event, { configDir: this.credManager.configDir });
     }
     async login(credentials) {
         if (credentials) {
@@ -644,10 +662,23 @@ export class TeamsClient {
         const message = await this.request('GET', `/users/ME/conversations/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}`);
         return toChatMessage(message, chatId);
     }
-    async sendChatMessage(chatId, content, format = 'text') {
+    async sendChatMessage(chatId, content, format = 'text', options = {}) {
+        const { replyTo } = options;
+        if (replyTo !== undefined && replyTo.trim() === '') {
+            throw new TeamsError('Reply target message ID must not be empty.', 'invalid_reply_to');
+        }
+        const quote = replyTo !== undefined ? quoteBlock(await this.getChatMessage(chatId, replyTo)) : '';
         const encodedChatId = encodeURIComponent(chatId);
+        const html = quote + formatContent(content, format);
+        await this.runHook({
+            version: 1,
+            platform: 'teams',
+            action: replyTo !== undefined ? 'reply' : 'send',
+            target: { id: chatId, threadId: replyTo },
+            text: html,
+        });
         const response = await this.request('POST', `/users/ME/conversations/${encodedChatId}/messages`, {
-            content: formatContent(content, format),
+            content: html,
             messagetype: 'RichText/Html',
             contenttype: 'text',
         });
@@ -658,14 +689,27 @@ export class TeamsClient {
             author: { id: 'ME', displayName: 'Me' },
             content,
             timestamp: arrivalTime ? new Date(arrivalTime).toISOString() : new Date().toISOString(),
+            ...(replyTo !== undefined ? { reply_to_message_id: replyTo } : {}),
         };
+    }
+    // One typing pulse; the indicator expires on its own, so callers re-send it while still composing.
+    async sendChatTyping(chatId) {
+        await this.runHook({ version: 1, platform: 'teams', action: 'typing', target: { id: chatId } });
+        await this.request('POST', `/users/ME/conversations/${encodeURIComponent(chatId)}/messages`, {
+            content: '',
+            messagetype: 'Control/Typing',
+            contenttype: 'Application/Message',
+            clientmessageid: `${Date.now()}${Math.floor(Math.random() * 10_000)}`,
+        });
     }
     async editChatMessage(chatId, messageId, content, format = 'text') {
         const encodedChatId = encodeURIComponent(chatId);
         const encodedMessageId = encodeURIComponent(messageId);
+        const html = formatContent(content, format);
+        await this.runHook({ version: 1, platform: 'teams', action: 'edit', target: { id: chatId }, text: html });
         // Skype messaging backend requires skypeeditedid to duplicate the URL message id.
         const response = await this.request('PUT', `/users/ME/conversations/${encodedChatId}/messages/${encodedMessageId}`, {
-            content: formatContent(content, format),
+            content: html,
             messagetype: 'RichText/Html',
             contenttype: 'text',
             skypeeditedid: messageId,
@@ -715,6 +759,14 @@ export class TeamsClient {
     async sendMessage(teamId, channelId, content, rootMessageId, format = 'text') {
         const path = this.channelPath(teamId, channelId) + '/messages' + (rootMessageId ? `/${segment(rootMessageId)}/replies` : '');
         const html = formatContent(content, format);
+        await this.runHook({
+            version: 1,
+            platform: 'teams',
+            action: rootMessageId ? 'reply' : 'send',
+            account: teamId,
+            target: { id: channelId, threadId: rootMessageId },
+            text: html,
+        });
         return this.withCsaFallback(async () => graphMessage(await this.graph().request('POST', path, { body: { contentType: 'html', content: html } }), channelId, rootMessageId), async () => {
             const csaPath = `/csa/${this.region}/api/v2/teams/${teamId}/channels/${channelId}/messages` +
                 (rootMessageId ? `/${rootMessageId}/replies` : '');
@@ -793,6 +845,13 @@ export class TeamsClient {
         catch (error) {
             if (!(error instanceof TeamsAuthCapabilityError))
                 throw error;
+            await this.runHook({
+                version: 1,
+                platform: 'teams',
+                action: 'delete',
+                account: teamId,
+                target: { id: channelId, threadId: rootMessageId },
+            });
             await this.request('DELETE', `/csa/${this.region}/api/v2/teams/${teamId}/channels/${channelId}/messages/${messageId}`, undefined, CSA_API_BASE);
             return;
         }
@@ -801,16 +860,37 @@ export class TeamsClient {
         if (message.deleted_at)
             return;
         const conversationId = rootMessageId ? `${channelId};messageid=${rootMessageId}` : channelId;
+        await this.runHook({
+            version: 1,
+            platform: 'teams',
+            action: 'delete',
+            account: teamId,
+            target: { id: channelId, threadId: rootMessageId },
+        });
         const result = await this.request('DELETE', `/users/ME/conversations/${segment(conversationId)}/messages/${segment(messageId)}`);
         if (result?.errorCode !== undefined && Number(result.errorCode) !== 0)
             throw new TeamsError(`Chat Service delete failed: ${result.errorCode}`, 'message_delete_failed');
     }
     async addReaction(teamId, channelId, messageId, emoji, rootMessageId) {
+        await this.runHook({
+            version: 1,
+            platform: 'teams',
+            action: 'react',
+            account: teamId,
+            target: { id: channelId, threadId: rootMessageId },
+        });
         await this.withCsaFallback(() => this.graph().request('POST', this.messagePath(teamId, channelId, messageId, rootMessageId) + '/setReaction', {
             reactionType: reactionUnicode(emoji),
         }), () => this.request('POST', `/csa/${this.region}/api/v2/teams/${teamId}/channels/${channelId}/messages/${messageId}/reactions`, { emoji }, CSA_API_BASE));
     }
     async removeReaction(teamId, channelId, messageId, emoji, rootMessageId) {
+        await this.runHook({
+            version: 1,
+            platform: 'teams',
+            action: 'react',
+            account: teamId,
+            target: { id: channelId, threadId: rootMessageId },
+        });
         await this.withCsaFallback(() => this.graph().request('POST', this.messagePath(teamId, channelId, messageId, rootMessageId) + '/unsetReaction', {
             reactionType: reactionUnicode(emoji),
         }), () => this.request('DELETE', `/csa/${this.region}/api/v2/teams/${teamId}/channels/${channelId}/messages/${messageId}/reactions/${emoji}`, undefined, CSA_API_BASE));
@@ -828,6 +908,14 @@ export class TeamsClient {
         return { id: folder.id, driveId: folder.parentReference.driveId };
     }
     async uploadFile(teamId, channelId, filePath) {
+        await this.runHook({
+            version: 1,
+            platform: 'teams',
+            action: 'upload',
+            account: teamId,
+            target: { id: channelId },
+            files: [resolve(filePath)],
+        });
         const bytes = await readFile(filePath);
         const filename = basename(filePath) || 'file';
         return this.withCsaFallback(async () => {

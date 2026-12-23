@@ -27,6 +27,7 @@ export interface TeamsMessage {
     root_message_id?: string;
     parent_message_id?: string;
     is_thread_reply?: boolean;
+    reply_to_message_id?: string;
     raw_content?: string;
     content_type?: string;
     mentions?: unknown[];
@@ -142,6 +143,7 @@ export declare const TeamsMessageSchema: z.ZodObject<{
     root_message_id: z.ZodOptional<z.ZodString>;
     parent_message_id: z.ZodOptional<z.ZodString>;
     is_thread_reply: z.ZodOptional<z.ZodBoolean>;
+    reply_to_message_id: z.ZodOptional<z.ZodString>;
     raw_content: z.ZodOptional<z.ZodString>;
     content_type: z.ZodOptional<z.ZodString>;
     mentions: z.ZodOptional<z.ZodArray<z.ZodUnknown>>;
@@ -311,12 +313,21 @@ export interface TeamsRealtimeMessage {
     messageType: string;
     timestamp: string;
 }
+export interface TeamsTypingEvent {
+    chatId: string;
+    author: {
+        id: string;
+        displayName: string;
+    };
+    timestamp: string;
+}
 export interface TeamsTrouterGenericEvent {
     resourceType: string;
     [key: string]: unknown;
 }
 export interface TeamsListenerEventMap {
     message: [message: TeamsRealtimeMessage];
+    typing: [event: TeamsTypingEvent];
     teams_event: [event: TeamsTrouterGenericEvent];
     connected: [info: {
         endpointId: string;

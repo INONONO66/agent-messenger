@@ -1,4 +1,7 @@
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
+import { REQUEST_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } from '../../shared/utils/request-timeout.js';
 import { transportCode } from '../../shared/transport-error.js';
 import { EMOJI_FORMATS, STICKER_FORMATS, lottieError, mediaTypeOf, sniffFormat } from './expression-format.js';
 import { getDiscordHeaders } from './super-properties.js';
@@ -142,6 +145,27 @@ export class DiscordClient {
     sleep(ms) {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
+    async withTimeout(operation) {
+        try {
+            return await operation;
+        }
+        catch (error) {
+            if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+                throw new DiscordError('Request timed out', 'request_timeout');
+            }
+            throw error;
+        }
+    }
+    async readErrorBody(response) {
+        try {
+            return (await this.withTimeout(response.json()));
+        }
+        catch (error) {
+            if (error instanceof DiscordError)
+                throw error;
+            return {};
+        }
+    }
     async request(method, path, body) {
         const url = `${BASE_URL}${path}`;
         const bucketKey = this.getBucketKey(method, path);
@@ -151,19 +175,20 @@ export class DiscordClient {
             const options = {
                 method,
                 headers,
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
             };
             if (body !== undefined) {
                 headers['Content-Type'] = 'application/json';
                 options.body = JSON.stringify(body);
             }
-            const response = await fetch(url, options);
+            const response = await this.withTimeout(fetch(url, options));
             this.updateBucket(bucketKey, response);
             if (response.status === 429) {
                 if (attempt < this.maxRetries) {
                     await this.handleRateLimitResponse(response);
                     continue;
                 }
-                const errorBody = await response.json().catch(() => ({}));
+                const errorBody = await this.readErrorBody(response);
                 throw new DiscordError(errorBody.message || 'Rate limited', 'rate_limited', {
                     httpStatus: 429,
                     retryAfter: parseFloat(response.headers.get('Retry-After') || '1'),
@@ -174,13 +199,13 @@ export class DiscordClient {
                 continue;
             }
             if (!response.ok) {
-                const errorBody = await response.json().catch(() => ({}));
+                const errorBody = await this.readErrorBody(response);
                 throw new DiscordError(errorBody.message || `HTTP ${response.status}`, errorBody.code?.toString() || `http_${response.status}`, { httpStatus: response.status });
             }
             if (response.status === 204) {
                 return undefined;
             }
-            return response.json();
+            return (await this.withTimeout(response.json()));
         }
         throw new DiscordError('Request failed after retries', 'max_retries');
     }
@@ -189,17 +214,18 @@ export class DiscordClient {
         const bucketKey = this.getBucketKey('POST', path);
         await this.waitForRateLimit(bucketKey);
         const headers = getDiscordHeaders(this.ensureAuth());
-        const response = await fetch(url, {
+        const response = await this.withTimeout(fetch(url, {
             method: 'POST',
             headers,
             body: formData,
-        });
+            signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+        }));
         this.updateBucket(bucketKey, response);
         if (!response.ok) {
-            const errorBody = await response.json().catch(() => ({}));
+            const errorBody = await this.readErrorBody(response);
             throw new DiscordError(errorBody.message || `HTTP ${response.status}`, errorBody.code?.toString() || `http_${response.status}`, { httpStatus: response.status });
         }
-        return response.json();
+        return (await this.withTimeout(response.json()));
     }
     async testAuth() {
         return this.request('GET', '/users/@me');
@@ -217,6 +243,13 @@ export class DiscordClient {
         return this.request('GET', `/channels/${channelId}`);
     }
     async sendMessage(channelId, content, options) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: options?.reply_to ? 'reply' : 'send',
+            target: { id: channelId, threadId: options?.reply_to },
+            text: content,
+        });
         const body = { content };
         if (options?.reply_to) {
             body.message_reference = { message_id: options.reply_to };
@@ -240,20 +273,25 @@ export class DiscordClient {
         return message;
     }
     async editMessage(channelId, messageId, content) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'edit', target: { id: channelId }, text: content });
         return this.request('PATCH', `/channels/${channelId}/messages/${messageId}`, { content });
     }
     async deleteMessage(channelId, messageId) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'delete', target: { id: channelId } });
         return this.request('DELETE', `/channels/${channelId}/messages/${messageId}`);
     }
     async addReaction(channelId, messageId, emoji) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'react', target: { id: channelId } });
         const encodedEmoji = encodeURIComponent(emoji);
         return this.request('PUT', `/channels/${channelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`);
     }
     async removeReaction(channelId, messageId, emoji) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'react', target: { id: channelId } });
         const encodedEmoji = encodeURIComponent(emoji);
         return this.request('DELETE', `/channels/${channelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`);
     }
     async ackMessage(channelId, messageId) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'markRead', target: { id: channelId } });
         return this.request('POST', `/channels/${channelId}/messages/${messageId}/ack`, {
             token: null,
         });
@@ -266,6 +304,13 @@ export class DiscordClient {
         return this.request('GET', `/users/${userId}`);
     }
     async uploadFile(channelId, filePath, options) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: 'upload',
+            target: { id: channelId, threadId: options?.reply_to },
+            files: [resolve(filePath)],
+        });
         const fileBuffer = await readFile(filePath);
         const filename = filePath.split('/').pop() || 'file';
         const formData = new FormData();
@@ -290,6 +335,13 @@ export class DiscordClient {
             payload.content = options.content;
         if (options.reply_to !== undefined)
             payload.message_reference = { message_id: options.reply_to, fail_if_not_exists: false };
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: files.length > 0 ? 'upload' : options.reply_to ? 'reply' : 'send',
+            target: { id: channelId, threadId: options.reply_to },
+            text: options.content,
+        });
         if (files.length === 0)
             return this.request('POST', `/channels/${channelId}/messages`, payload);
         const formData = new FormData();
@@ -302,6 +354,7 @@ export class DiscordClient {
     }
     /** Shows the typing indicator in a channel for about ten seconds. */
     async triggerTyping(channelId) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'typing', target: { id: channelId } });
         return this.request('POST', `/channels/${channelId}/typing`);
     }
     async listFiles(channelId) {
@@ -336,6 +389,14 @@ export class DiscordClient {
         return this.request('GET', `/guilds/${guildId}/emojis`);
     }
     async createEmoji(guildId, name, image, filename, roles = []) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: 'create',
+            target: { id: guildId },
+            account: guildId,
+            text: name,
+        });
         return this.request('POST', `/guilds/${guildId}/emojis`, {
             name,
             image: `data:${this.mediaTypeOrThrow(image, EMOJI_FORMATS)};base64,${Buffer.from(image).toString('base64')}`,
@@ -343,12 +404,27 @@ export class DiscordClient {
         });
     }
     async deleteEmoji(guildId, emojiId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: 'delete',
+            target: { id: guildId },
+            account: guildId,
+        });
         await this.request('DELETE', `/guilds/${guildId}/emojis/${emojiId}`);
     }
     async listStickers(guildId) {
         return this.request('GET', `/guilds/${guildId}/stickers`);
     }
     async createSticker(guildId, fields, image, filename) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: 'create',
+            target: { id: guildId },
+            account: guildId,
+            text: fields.name,
+        });
         const formData = new FormData();
         formData.append('name', fields.name);
         formData.append('description', fields.description ?? '');
@@ -357,12 +433,20 @@ export class DiscordClient {
         return this.requestFormData(`/guilds/${guildId}/stickers`, formData);
     }
     async deleteSticker(guildId, stickerId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discord',
+            action: 'delete',
+            target: { id: guildId },
+            account: guildId,
+        });
         await this.request('DELETE', `/guilds/${guildId}/stickers/${stickerId}`);
     }
     async listDMChannels() {
         return this.request('GET', '/users/@me/channels');
     }
     async createDM(userId) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'create', target: { id: userId } });
         return this.request('POST', '/users/@me/channels', {
             recipient_id: userId,
         });
@@ -493,6 +577,7 @@ export class DiscordClient {
         }
     }
     async setUserNote(userId, note) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'edit', target: { id: userId }, text: note });
         return this.request('PUT', `/users/@me/notes/${userId}`, {
             note,
         });
@@ -575,12 +660,14 @@ export class DiscordClient {
         return this.request('GET', `/users/${userId}/profile`);
     }
     async createThread(channelId, name, options) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'create', target: { id: channelId }, text: name });
         return this.request('POST', `/channels/${channelId}/threads`, {
             name,
             ...options,
         });
     }
     async archiveThread(threadId, archived = true) {
+        await runPreSendHook({ version: 1, platform: 'discord', action: 'archive', target: { id: threadId } });
         return this.request('PATCH', `/channels/${threadId}`, {
             archived,
         });

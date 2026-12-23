@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { classifyImsgFailure } from './errors.js';
 import { ImsgRpc } from './rpc.js';
 import { IMessageError } from './types.js';
@@ -156,6 +157,7 @@ export class ImsgClient {
         if (!STANDARD_REACTIONS.has(reaction)) {
             throw new IMessageError(`Custom reactions require the imsg Private API bridge. Standard tapbacks: ${[...STANDARD_REACTIONS].join(', ')}.`, 'private_api_required', { suggestion: 'Enable the bridge with "imsg launch" (requires SIP disabled).' });
         }
+        await runPreSendHook({ version: 1, platform: 'imessage', action: 'react', target: { id: String(chatId) } });
         const result = await this.runner(this.binaryPath, [
             'react',
             '--chat-id',

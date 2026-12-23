@@ -1,9 +1,14 @@
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { isPreSendHookConfigured, runPreSendHook } from '../../shared/pre-send-hook.js';
 import { checkDownloadSize, downloadRequest, readDownload } from '../../shared/download.js';
 import { TelegramBotError } from './types.js';
 const BASE_URL = 'https://api.telegram.org';
 const DEFAULT_MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 100;
+function threadIdOf(options) {
+    return options?.message_thread_id === undefined ? undefined : String(options.message_thread_id);
+}
 export class TelegramBotClient {
     token = null;
     maxRetries;
@@ -31,6 +36,15 @@ export class TelegramBotClient {
             throw new TelegramBotError('No Telegram bot credentials found. Run "auth set <token>" first.', 'no_credentials');
         }
         return this.login({ token: creds.token });
+    }
+    async authorizeWrite(event) {
+        if (!(await isPreSendHookConfigured()))
+            return;
+        const target = event.target.kind !== 'resource' && !/^-?\d+$/.test(event.target.id)
+            ? { ...event.target, id: String((await this.getChat(event.target.id)).id) }
+            : event.target;
+        const account = this.token?.match(/^\d+(?=:)/)?.[0];
+        await runPreSendHook({ ...event, account, target });
     }
     ensureAuth() {
         if (!this.token) {
@@ -218,6 +232,13 @@ export class TelegramBotClient {
     }
     /** A string is an https URL or a `file_id` and goes as JSON; bytes go as multipart. */
     async sendMedia(method, field, chatId, media, fields, signal) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'send',
+            target: { id: String(chatId), threadId: threadIdOf(fields) },
+            text: fields.caption,
+        });
         if (typeof media === 'string') {
             return this.call(method, { chat_id: chatId, [field]: media, ...fields }, signal);
         }
@@ -237,6 +258,16 @@ export class TelegramBotClient {
         return this.call('getChatMemberCount', { chat_id: chatId });
     }
     async sendMessage(chatId, text, options) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: options?.reply_to_message_id ? 'reply' : 'send',
+            target: {
+                id: String(chatId),
+                threadId: threadIdOf(options),
+            },
+            text,
+        });
         return this.call('sendMessage', { chat_id: chatId, text, ...options });
     }
     /**
@@ -269,17 +300,38 @@ export class TelegramBotClient {
     }
     /** Send a document: a path on disk, or `{ data, filename }` bytes. Always multipart. */
     async sendDocument(chatId, file, options) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'upload',
+            target: { id: String(chatId), threadId: threadIdOf(options) },
+            text: options?.caption,
+            files: typeof file === 'string' ? [resolve(file)] : undefined,
+        });
         const { signal, ...fields } = options ?? {};
         const formData = await this.mediaForm('document', chatId, file, fields);
         return this.callMultipart('sendDocument', formData, signal);
     }
     /** Show a chat action ("typing…") for about five seconds or until the next message. */
     async sendChatAction(chatId, action, options) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'typing',
+            target: { id: String(chatId), threadId: threadIdOf(options) },
+        });
         const { signal, ...fields } = options ?? {};
         return this.call('sendChatAction', { chat_id: chatId, action, ...fields }, signal);
     }
     /** Acknowledge an inline-keyboard callback; without it the client shows a spinner for up to a minute. */
     async answerCallbackQuery(callbackQueryId, options) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'answer',
+            target: { id: callbackQueryId, kind: 'resource' },
+            text: options?.text,
+        });
         const { signal, ...fields } = options ?? {};
         return this.call('answerCallbackQuery', { callback_query_id: callbackQueryId, ...fields }, signal);
     }
@@ -309,6 +361,15 @@ export class TelegramBotClient {
         });
     }
     async forwardMessage(chatId, fromChatId, messageId, options) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'forward',
+            target: {
+                id: String(chatId),
+                threadId: threadIdOf(options),
+            },
+        });
         return this.call('forwardMessage', {
             chat_id: chatId,
             from_chat_id: fromChatId,
@@ -317,24 +378,45 @@ export class TelegramBotClient {
         });
     }
     async editMessageText(target, text, options) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'edit',
+            target: {
+                id: String(target.chat_id ?? target.inline_message_id ?? ''),
+                kind: target.inline_message_id ? 'resource' : 'chat',
+            },
+            text,
+        });
         return this.call('editMessageText', { ...target, text, ...options });
     }
     async deleteMessage(chatId, messageId) {
+        await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'delete', target: { id: String(chatId) } });
         return this.call('deleteMessage', { chat_id: chatId, message_id: messageId });
     }
     async pinChatMessage(chatId, messageId, options) {
+        await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'pin', target: { id: String(chatId) } });
         return this.call('pinChatMessage', { chat_id: chatId, message_id: messageId, ...options });
     }
     async unpinChatMessage(chatId, messageId) {
+        await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'unpin', target: { id: String(chatId) } });
         return this.call('unpinChatMessage', {
             chat_id: chatId,
             ...(messageId === undefined ? {} : { message_id: messageId }),
         });
     }
     async sendPoll(chatId, question, options, extra) {
+        await this.authorizeWrite({
+            version: 1,
+            platform: 'telegrambot',
+            action: 'send',
+            target: { id: String(chatId), threadId: threadIdOf(extra) },
+            text: [question, ...options].join('\n'),
+        });
         return this.call('sendPoll', { chat_id: chatId, question, options, ...extra });
     }
     async setMessageReaction(chatId, messageId, reaction, options) {
+        await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'react', target: { id: String(chatId) } });
         return this.call('setMessageReaction', {
             chat_id: chatId,
             message_id: messageId,
@@ -343,6 +425,7 @@ export class TelegramBotClient {
         });
     }
     async setMessageReactionRaw(chatId, messageId, reaction, options) {
+        await this.authorizeWrite({ version: 1, platform: 'telegrambot', action: 'react', target: { id: String(chatId) } });
         return this.call('setMessageReaction', {
             chat_id: chatId,
             message_id: messageId,
@@ -362,6 +445,7 @@ export class TelegramBotClient {
             params.allowed_updates = options.allowed_updates;
         return this.call('getUpdates', params, signal);
     }
+    // Webhook setup and teardown are listener subscriptions, not outbound-message writes, so they stay unhooked.
     async deleteWebhook(options) {
         return this.call('deleteWebhook', options);
     }

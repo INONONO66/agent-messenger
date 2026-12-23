@@ -69,6 +69,10 @@ const mockChat = {
       post_at: 1700000000,
     }),
   ),
+  update: mock(() =>
+    Promise.resolve({ ok: true, ts: '1234567890.123456', message: { text: 'Changed', type: 'message' } }),
+  ),
+  delete: mock((): Promise<{ ok: boolean; error?: string }> => Promise.resolve({ ok: true })),
 }
 const mockReactions = {
   add: mock(() => Promise.resolve({ ok: true })),
@@ -428,6 +432,27 @@ describe('SlackBotClient', () => {
     })
   })
 
+  describe('updateMessage and deleteMessage', () => {
+    it('changes the text of one message', async () => {
+      const client = await new SlackBotClient().login({ token: 'xoxb-test-token' })
+
+      const updated = await client.updateMessage('C123', '1234567890.123456', 'Changed')
+
+      expect(mockChat.update).toHaveBeenCalledWith({ channel: 'C123', ts: '1234567890.123456', text: 'Changed' })
+      expect(updated).toMatchObject({ ts: '1234567890.123456', text: 'Changed' })
+    })
+
+    it('deletes one message and reports a refusal by its Slack code', async () => {
+      const client = await new SlackBotClient().login({ token: 'xoxb-test-token' })
+
+      await client.deleteMessage('C123', '1234567890.123456')
+      expect(mockChat.delete).toHaveBeenCalledWith({ channel: 'C123', ts: '1234567890.123456' })
+
+      mockChat.delete.mockResolvedValueOnce({ ok: false, error: 'cant_delete_message' })
+      await expect(client.deleteMessage('C123', '1')).rejects.toMatchObject({ code: 'cant_delete_message' })
+    })
+  })
+
   describe('addReaction', () => {
     it('adds reaction to message', async () => {
       // given
@@ -765,9 +790,11 @@ describe('SlackBotClient', () => {
       // given
       const originalFetch = globalThis.fetch
       let capturedAuthHeader: string | null = null
+      let capturedSignal: AbortSignal | null = null
       globalThis.fetch = Object.assign(
         async (url: string | URL | Request, init?: RequestInit) => {
           capturedAuthHeader = new Headers(init?.headers).get('Authorization')
+          capturedSignal = init?.signal ?? null
           if (String(url).startsWith('https://slack.com/api/files.info'))
             return Response.json(await mockFiles.info({ file: 'F123' }))
           return new Response(Buffer.from('downloaded content'), { status: 200 })
@@ -783,6 +810,7 @@ describe('SlackBotClient', () => {
 
         // then
         expect(capturedAuthHeader).toBe('Bearer xoxb-test-token')
+        expect(capturedSignal).toBeInstanceOf(AbortSignal)
         expect(result.file.id).toBe('F123')
         expect(result.buffer.toString()).toBe('downloaded content')
       } finally {

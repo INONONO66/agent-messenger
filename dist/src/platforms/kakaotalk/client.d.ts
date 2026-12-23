@@ -1,7 +1,7 @@
 import { type AttachmentInput } from './attachment-router.js';
 import { LocoSession } from './protocol/session.js';
 import type { LocoPacket } from './protocol/types.js';
-import { type KakaoChat, type KakaoDeviceType, type KakaoKickList, type KakaoKickMemberResult, type KakaoLeaveChatResult, type KakaoMarkReadResult, type KakaoMember, type KakaoMemberSnapshot, type KakaoMemberSnapshotOptions, type KakaoMentionInput, type KakaoMessage, type KakaoMessagePage, type KakaoPartialMemberSnapshot, type KakaoProfile, type KakaoReadWatermarks, type KakaoReplyTarget, type KakaoSendResult, type KakaoWriteOptions, type KakaoTalkClientOptions, type KakaoTypingResult, type KakaoUnkickMemberResult } from './types.js';
+import { type KakaoChannelChat, type KakaoChat, type KakaoDeviceType, type KakaoKickList, type KakaoKickMemberResult, type KakaoLeaveChatResult, type KakaoMarkReadResult, type KakaoMember, type KakaoMemberSnapshot, type KakaoMemberSnapshotOptions, type KakaoMentionInput, type KakaoMessage, type KakaoMessagePage, type KakaoPartialMemberSnapshot, type KakaoProfile, type KakaoReadWatermarks, type KakaoReplyTarget, type KakaoSendResult, type KakaoWriteOptions, type KakaoTalkClientOptions, type KakaoTypingResult, type KakaoUnkickMemberResult } from './types.js';
 export type KakaoSessionEvent = {
     type: 'connected';
     userId: string;
@@ -36,6 +36,7 @@ export declare class KakaoTalkClient {
     private userId;
     private deviceUuid;
     private deviceType;
+    private storedAccount;
     private state;
     private initPromise;
     private closed;
@@ -43,6 +44,7 @@ export declare class KakaoTalkClient {
     private pushHandlers;
     private sessionEventHandlers;
     private nameCache;
+    private typingLinkIds;
     constructor(options?: KakaoTalkClientOptions);
     login(credentials?: {
         oauthToken: string;
@@ -50,6 +52,7 @@ export declare class KakaoTalkClient {
         deviceUuid?: string;
         deviceType?: KakaoDeviceType;
     }, accountId?: string): Promise<this>;
+    private invalidAccessTokenMessage;
     getCredentials(): {
         oauthToken: string;
         userId: string;
@@ -179,8 +182,25 @@ export declare class KakaoTalkClient {
      * through the room's link. This does not add them back to the room.
      */
     unkickMember(chatId: string, userId: string): Promise<KakaoUnkickMemberResult>;
+    /**
+     * Add a KakaoTalk Channel (pf.kakao.com/_xxxx) and return its 1:1 chat room (PlusChat).
+     *
+     * A channel room is not created with LOCO `CREATE`: the server rejects it (-405) for a
+     * channel the account has not added, and for an added channel it creates a separate
+     * DirectChat the channel never reads. Adding the channel (`friends/add`) makes the server
+     * create the PlusChat and return its id as `friend.directChatId`; adding an already-added
+     * channel returns the same room. Adding a channel subscribes the account to its messages,
+     * as it does in the app.
+     *
+     * `channel` is the `_xxxx` id from the channel URL or the channel's numeric user ID. It is
+     * always resolved through the public channel profile first, so a regular user's ID is
+     * rejected instead of being added as a friend.
+     */
+    openChannelChat(channel: string): Promise<KakaoChannelChat>;
+    private talkApiRequest;
     getProfile(): Promise<KakaoProfile>;
     close(): void;
+    private resolveTypingLinkId;
     lookupAuthorName(chatId: string, authorId: number): string | null;
 }
 //# sourceMappingURL=client.d.ts.map

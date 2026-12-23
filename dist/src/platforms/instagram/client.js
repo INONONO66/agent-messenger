@@ -1,6 +1,7 @@
 import { constants, createCipheriv, publicEncrypt, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { InstagramCredentialManager } from './credential-manager.js';
 import { InstagramError, extractMediaUrl, extractMessageText, getMessageType, } from './types.js';
 const IG_BASE_URL = 'https://i.instagram.com/api/v1';
@@ -123,6 +124,10 @@ export class InstagramClient {
     countryCode = '1';
     constructor(credentialManager) {
         this.credentialManager = credentialManager ?? new InstagramCredentialManager();
+    }
+    // A hooks.json beside injected credentials runs in addition to the shared hook.
+    runHook(event) {
+        return runPreSendHook(event, { configDir: this.credentialManager.configDir });
     }
     setCountryCode(code) {
         this.countryCode = code;
@@ -419,6 +424,14 @@ export class InstagramClient {
     }
     async sendMessageToUser(userPk, text) {
         this.ensureSession();
+        await this.runHook({
+            version: 1,
+            platform: 'instagram',
+            action: 'send',
+            target: { id: userPk, kind: 'user' },
+            account: this.userId ?? undefined,
+            text,
+        });
         const { data } = await this.request('POST', '/direct_v2/threads/broadcast/text/', {
             recipient_users: `[[${userPk}]]`,
             text,
@@ -515,6 +528,14 @@ export class InstagramClient {
     }
     async sendMessage(threadId, text) {
         this.ensureSession();
+        await this.runHook({
+            version: 1,
+            platform: 'instagram',
+            action: 'send',
+            target: { id: threadId },
+            account: this.userId ?? undefined,
+            text,
+        });
         const { data } = await this.request('POST', '/direct_v2/threads/broadcast/text/', {
             thread_ids: `[${threadId}]`,
             text,

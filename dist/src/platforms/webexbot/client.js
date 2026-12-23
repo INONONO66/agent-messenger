@@ -1,7 +1,7 @@
 import { WebexClient } from '../webex/client.js';
 import { WebexBotError } from './types.js';
 export class WebexBotClient {
-    client = new WebexClient({ roomResolutionWarningPrefix: '[webexbot]' });
+    client = new WebexClient({ roomResolutionWarningPrefix: '[webexbot]', platform: 'webexbot' });
     token = null;
     async login(credentials) {
         if (credentials) {

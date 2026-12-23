@@ -1,5 +1,6 @@
-import { DeviceManager, KmsClient, MercurySocket, noopLogger } from 'webex-message-handler';
 import WebSocket from 'ws';
+import { MissingDependencyError } from '../../shared/optional-dependency.js';
+import { loadMessageHandler } from './optional-packages.js';
 export class KmsKeyProvider {
     token;
     logger;
@@ -22,6 +23,8 @@ export class KmsKeyProvider {
             this.logger?.debug(`Webex KMS key fetch failed: ${error instanceof Error ? error.message : String(error)}`);
             await this.close();
             this.readyPromise = null;
+            if (error instanceof MissingDependencyError)
+                throw error;
             return null;
         }
     }
@@ -36,6 +39,7 @@ export class KmsKeyProvider {
         await this.readyPromise;
     }
     async initialize() {
+        const { DeviceManager, KmsClient, MercurySocket, noopLogger } = await loadMessageHandler();
         const httpDo = async (req) => {
             const res = await fetch(req.url, {
                 method: req.method,

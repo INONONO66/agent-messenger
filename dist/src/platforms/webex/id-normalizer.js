@@ -1,5 +1,11 @@
-import { fromRestId } from 'webex-message-handler';
-export { fromRestId };
+/** The raw UUID in a Webex REST ID: what follows the last slash of the decoded `ciscospark://` URI. */
+export function fromRestId(restId) {
+    const decoded = Buffer.from(restId, 'base64').toString('utf-8');
+    const lastSlash = decoded.lastIndexOf('/');
+    if (lastSlash === -1)
+        throw new Error(`Invalid REST ID format: ${restId}`);
+    return decoded.slice(lastSlash + 1);
+}
 export function toRef(id) {
     // fromRestId throws on values that are not base64-encoded ciscospark ids; fail
     // open so a non-REST id (legacy/sentinel) yields the id itself instead of crashing.

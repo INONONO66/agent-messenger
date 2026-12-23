@@ -1,6 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import { EventQueue } from '../../shared/event-queue.js';
+import { loadOptional, MissingDependencyError } from '../../shared/optional-dependency.js';
 const VoicePayload = z.object({
     op: z.literal(4),
     d: z.object({
@@ -60,7 +61,12 @@ export function voiceAdapter(listener, guildId, botUserId) {
     };
 }
 async function defaultSeams() {
-    const [voice, prism] = await Promise.all([import('@discordjs/voice'), import('prism-media')]);
+    const [voice, prism] = await loadOptional('Discord voice', ['@discordjs/voice', 'prism-media', 'opusscript'], () => Promise.all([
+        import('@discordjs/voice'),
+        import('prism-media'),
+        // prism-media looks for a codec only when it decodes, which is after the join; look before it.
+        import('@discordjs/opus').catch(() => import('opusscript')),
+    ]));
     return {
         join: voice.joinVoiceChannel,
         ready: async (connection, signal) => {
@@ -247,6 +253,8 @@ export async function joinVoice(guildId, channelId, opts, seams) {
             throw error;
         if (signal?.aborted)
             throw new DiscordVoiceError('voice_aborted');
+        if (error instanceof MissingDependencyError)
+            throw new DiscordVoiceError('voice_dependency_missing', error);
         throw new DiscordVoiceError('voice_join_failed', error instanceof Error ? error : undefined);
     }
 }

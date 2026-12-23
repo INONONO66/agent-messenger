@@ -1,9 +1,12 @@
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
+import { REQUEST_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } from '../../shared/utils/request-timeout.js';
 import { createMessage as createMessageHelper, findFile as findFileHelper, listFiles as listFilesHelper, uploadFile as uploadFileHelper, } from './client-message.js';
 import { listThreads as listThreadsHelper, resolveThread as resolveThreadHelper } from './client-threads.js';
 import { DiscordBotError } from './types.js';
 const BASE_URL = 'https://discord.com/api/v10';
 const DEFAULT_MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 100;
+const SAFE_METHODS = new Set(['GET', 'HEAD']);
 export class DiscordBotClient {
     token = null;
     buckets = new Map();
@@ -88,6 +91,32 @@ export class DiscordBotClient {
     sleep(ms) {
         return new Promise((resolve) => setTimeout(resolve, ms));
     }
+    isTimeout(error) {
+        return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    }
+    timeoutError() {
+        return new DiscordBotError('Request timed out; not retried because Discord may already have processed it', 'request_timeout');
+    }
+    async readBody(response) {
+        try {
+            return (await response.json());
+        }
+        catch (error) {
+            if (this.isTimeout(error))
+                throw this.timeoutError();
+            throw error;
+        }
+    }
+    async readErrorBody(response) {
+        try {
+            return await this.readBody(response);
+        }
+        catch (error) {
+            if (error instanceof DiscordBotError)
+                throw error;
+            return {};
+        }
+    }
     handleErrorResponse(response, errorBody) {
         if (errorBody.code === 40005 || response.status === 413) {
             throw new DiscordBotError('File(s) too large for this server upload limit (Discord error 40005)', errorBody.code?.toString() ?? 'http_413', { httpStatus: response.status });
@@ -104,6 +133,7 @@ export class DiscordBotClient {
             const options = {
                 method,
                 headers,
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
             };
             if (body !== undefined) {
                 options.body = JSON.stringify(body);
@@ -113,6 +143,9 @@ export class DiscordBotClient {
                 response = await fetch(url, options);
             }
             catch (error) {
+                // A timed-out write is ambiguous: Discord may have accepted it, so retrying could duplicate it.
+                if (this.isTimeout(error) && !SAFE_METHODS.has(method))
+                    throw this.timeoutError();
                 lastError = error instanceof Error ? error : new Error(String(error));
                 if (attempt < this.maxRetries) {
                     await this.sleep(BASE_BACKOFF_MS * 2 ** attempt);
@@ -126,7 +159,7 @@ export class DiscordBotClient {
                     await this.handleRateLimitResponse(response);
                     continue;
                 }
-                const errorBody = await response.json().catch(() => ({}));
+                const errorBody = await this.readErrorBody(response);
                 throw new DiscordBotError(errorBody.message || 'Rate limited', 'rate_limited', {
                     httpStatus: 429,
                     retryAfter: parseFloat(response.headers.get('Retry-After') || '1'),
@@ -137,13 +170,13 @@ export class DiscordBotClient {
                 continue;
             }
             if (!response.ok) {
-                const errorBody = await response.json().catch(() => ({}));
+                const errorBody = await this.readErrorBody(response);
                 this.handleErrorResponse(response, errorBody);
             }
             if (response.status === 204) {
                 return undefined;
             }
-            return response.json();
+            return this.readBody(response);
         }
         throw lastError || new DiscordBotError('Request failed after retries', 'max_retries');
     }
@@ -163,9 +196,13 @@ export class DiscordBotClient {
                     method: 'POST',
                     headers,
                     body: formData,
+                    signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
                 });
             }
             catch (error) {
+                // A timed-out write is ambiguous: Discord may have accepted it, so retrying could duplicate it.
+                if (this.isTimeout(error))
+                    throw this.timeoutError();
                 lastError = error instanceof Error ? error : new Error(String(error));
                 if (attempt < this.maxRetries) {
                     await this.sleep(BASE_BACKOFF_MS * 2 ** attempt);
@@ -179,7 +216,7 @@ export class DiscordBotClient {
                     await this.handleRateLimitResponse(response);
                     continue;
                 }
-                const errorBody = await response.json().catch(() => ({}));
+                const errorBody = await this.readErrorBody(response);
                 throw new DiscordBotError(errorBody.message || 'Rate limited', 'rate_limited', {
                     httpStatus: 429,
                     retryAfter: parseFloat(response.headers.get('Retry-After') || '1'),
@@ -190,10 +227,10 @@ export class DiscordBotClient {
                 continue;
             }
             if (!response.ok) {
-                const errorBody = await response.json().catch(() => ({}));
+                const errorBody = await this.readErrorBody(response);
                 this.handleErrorResponse(response, errorBody);
             }
-            return response.json();
+            return this.readBody(response);
         }
         throw lastError || new DiscordBotError('Request failed after retries', 'max_retries');
     }
@@ -225,17 +262,27 @@ export class DiscordBotClient {
         return this.request('GET', `/channels/${channelId}/messages/${messageId}`);
     }
     async editMessage(channelId, messageId, content) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discordbot',
+            action: 'edit',
+            target: { id: channelId },
+            text: content,
+        });
         return this.request('PATCH', `/channels/${channelId}/messages/${messageId}`, { content });
     }
     async deleteMessage(channelId, messageId) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'delete', target: { id: channelId } });
         return this.request('DELETE', `/channels/${channelId}/messages/${messageId}`);
     }
     /** The bot's DM channel with one user (`POST /users/@me/channels`). */
     async createDm(userId) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'create', target: { id: userId } });
         return this.request('POST', '/users/@me/channels', { recipient_id: userId });
     }
     /** Shows the typing indicator in a channel for about ten seconds. */
     async triggerTyping(channelId) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'typing', target: { id: channelId } });
         return this.request('POST', `/channels/${channelId}/typing`);
     }
     /**
@@ -244,13 +291,16 @@ export class DiscordBotClient {
      * changing the message.
      */
     async respondToInteraction(interactionId, interactionToken, type = 6) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'reply', target: { id: interactionId } });
         return this.request('POST', `/interactions/${interactionId}/${interactionToken}/callback`, { type });
     }
     async addReaction(channelId, messageId, emoji) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'react', target: { id: channelId } });
         const encodedEmoji = encodeURIComponent(emoji);
         return this.request('PUT', `/channels/${channelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`);
     }
     async removeReaction(channelId, messageId, emoji) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'react', target: { id: channelId } });
         const encodedEmoji = encodeURIComponent(emoji);
         return this.request('DELETE', `/channels/${channelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`);
     }
@@ -275,12 +325,20 @@ export class DiscordBotClient {
         return findFileHelper((method, path, body) => this.request(method, path, body), channelId, fileId);
     }
     async createThread(channelId, name, options) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'discordbot',
+            action: 'create',
+            target: { id: channelId },
+            text: name,
+        });
         return this.request('POST', `/channels/${channelId}/threads`, {
             name,
             ...options,
         });
     }
     async archiveThread(threadId, archived = true) {
+        await runPreSendHook({ version: 1, platform: 'discordbot', action: 'archive', target: { id: threadId } });
         return this.request('PATCH', `/channels/${threadId}`, { archived });
     }
     async gatewayConnect() {
