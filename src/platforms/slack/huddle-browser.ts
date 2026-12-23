@@ -10,7 +10,10 @@ import { removeHuddleProfile } from './huddle-profile'
 import { huddleClickScript, huddleObservationScript } from './huddle-selectors'
 
 const Empty = z.object({})
-const Evaluation = z.object({ result: z.object({ value: z.unknown().optional() }), exceptionDetails: z.unknown().optional() })
+const Evaluation = z.object({
+  result: z.object({ value: z.unknown().optional() }),
+  exceptionDetails: z.unknown().optional(),
+})
 const Auth = z.object({ ok: z.literal(true), team_id: z.string(), user_id: z.string() })
 const Click = z.union([
   z.object({ x: z.number(), y: z.number() }),
@@ -187,7 +190,8 @@ export async function createHuddleBrowser(
       if (!cdp || !sessionId) throw new SlackHuddleError('voice_join_failed', 'cdp_closed')
       const result = await cdp.command('Runtime.evaluate', Evaluation, {
         sessionId,
-        params: { expression, returnByValue: true, awaitPromise: true }, step: invalid,
+        params: { expression, returnByValue: true, awaitPromise: true },
+        step: invalid,
       })
       if (result.exceptionDetails) throw new SlackHuddleError('voice_join_failed', 'page_script_failed')
       const value = schema.safeParse(result.result.value)
@@ -195,12 +199,12 @@ export async function createHuddleBrowser(
       return value.data
     },
     async click(control) {
-      const owner = control === 'headerStart' || control === 'leave' || !popupId
-        ? sessionId : popupId
+      const owner = control === 'headerStart' || control === 'leave' || !popupId ? sessionId : popupId
       if (!cdp || !owner) throw new SlackHuddleError('voice_join_failed', 'selector_missing')
       const result = await cdp.command('Runtime.evaluate', Evaluation, {
         sessionId: owner,
-        params: { expression: huddleClickScript(control), returnByValue: true }, step: control,
+        params: { expression: huddleClickScript(control), returnByValue: true },
+        step: control,
       })
       if (result.exceptionDetails) throw new SlackHuddleError('voice_join_failed', 'page_script_failed')
       const position = Click.safeParse(result.result.value)
@@ -256,26 +260,41 @@ export async function createHuddleBrowser(
     sessionId = attached.sessionId
     active.observe((method, params, session) => {
       if (method === 'Target.targetCreated') {
-        const created = z.object({ targetInfo: z.object({
-          targetId: z.string(), openerId: z.string().optional(), type: z.string(),
-        }) }).safeParse(params)
-        if (created.success && created.data.targetInfo.openerId === target.targetId &&
-          created.data.targetInfo.type === 'page') {
+        const created = z
+          .object({
+            targetInfo: z.object({
+              targetId: z.string(),
+              openerId: z.string().optional(),
+              type: z.string(),
+            }),
+          })
+          .safeParse(params)
+        if (
+          created.success &&
+          created.data.targetInfo.openerId === target.targetId &&
+          created.data.targetInfo.type === 'page'
+        ) {
           popupTargetCreated = true
-          void active.command('Target.attachToTarget', z.object({ sessionId: z.string() }), {
-            params: { targetId: created.data.targetInfo.targetId, flatten: true },
-          }).then(async ({ sessionId: popup }) => {
-            popupId = popup
-            for (const name of ['Runtime.enable', 'Page.enable', 'Network.enable'])
-              await active.command(name, Empty, { sessionId: popup })
-            await active.command('Runtime.addBinding', Empty, { sessionId: popup, params: { name: 'huddleState' } })
-            await active.command('Page.addScriptToEvaluateOnNewDocument', z.object({ identifier: z.string() }), {
-              sessionId: popup, params: { source: huddleObservationScript },
+          void active
+            .command('Target.attachToTarget', z.object({ sessionId: z.string() }), {
+              params: { targetId: created.data.targetInfo.targetId, flatten: true },
             })
-            await active.command('Runtime.evaluate', Evaluation, { sessionId: popup,
-              params: { expression: huddleObservationScript, returnByValue: true }, step: 'popup_observation',
+            .then(async ({ sessionId: popup }) => {
+              popupId = popup
+              for (const name of ['Runtime.enable', 'Page.enable', 'Network.enable'])
+                await active.command(name, Empty, { sessionId: popup })
+              await active.command('Runtime.addBinding', Empty, { sessionId: popup, params: { name: 'huddleState' } })
+              await active.command('Page.addScriptToEvaluateOnNewDocument', z.object({ identifier: z.string() }), {
+                sessionId: popup,
+                params: { source: huddleObservationScript },
+              })
+              await active.command('Runtime.evaluate', Evaluation, {
+                sessionId: popup,
+                params: { expression: huddleObservationScript, returnByValue: true },
+                step: 'popup_observation',
+              })
             })
-          }).catch((error) => fail(huddleFailure(error, 'popup_attach_failed').detail))
+            .catch((error) => fail(huddleFailure(error, 'popup_attach_failed').detail))
         }
       }
       if (session !== sessionId && session !== popupId) return
@@ -289,16 +308,21 @@ export async function createHuddleBrowser(
     await active.command('Target.setDiscoverTargets', Empty, {
       params: { discover: true },
     })
-    const loaded = page.wait(() =>
-      (!!observer.snapshot?.headerStart || !!observer.snapshot?.channelActive) && observer.mainSocketReady)
+    const loaded = page.wait(
+      () => (!!observer.snapshot?.headerStart || !!observer.snapshot?.channelActive) && observer.mainSocketReady,
+    )
     const cancelLoad = processes.clock.after(30_000, () =>
-      abort.abort(new SlackHuddleError('voice_join_failed', 'join_timeout')))
+      abort.abort(new SlackHuddleError('voice_join_failed', 'join_timeout')),
+    )
     try {
       observer.beginNavigation()
       await Promise.all([
-        active.command('Page.navigate', z.object({ frameId: z.string() }), {
-          sessionId, params: { url: `https://app.slack.com/client/${input.workspaceId}/${input.channelId}` },
-        }).then(({ frameId }) => observer.navigated(frameId)),
+        active
+          .command('Page.navigate', z.object({ frameId: z.string() }), {
+            sessionId,
+            params: { url: `https://app.slack.com/client/${input.workspaceId}/${input.channelId}` },
+          })
+          .then(({ frameId }) => observer.navigated(frameId)),
         loaded,
       ])
     } finally {
@@ -309,7 +333,8 @@ export async function createHuddleBrowser(
     if (!activeBeforeStart && input.mode === 'join') throw new SlackHuddleError('voice_join_failed', 'room_inactive')
     const preview = page.wait(() => observer.previewReady())
     const cancelPreview = processes.clock.after(30_000, () =>
-      abort.abort(new SlackHuddleError('voice_join_failed', 'join_timeout')))
+      abort.abort(new SlackHuddleError('voice_join_failed', 'join_timeout')),
+    )
     try {
       await Promise.all([page.click('headerStart'), preview])
       if (!popupId && observer.snapshot?.useBoth) {
@@ -326,7 +351,8 @@ export async function createHuddleBrowser(
     await admit(page)
     if (input.mode === 'call' && !activeBeforeStart && input.speakerId !== input.seatId) {
       const cancelRing = processes.clock.after(60_000, () =>
-        abort.abort(new SlackHuddleError('voice_join_failed', 'speaker_no_answer')))
+        abort.abort(new SlackHuddleError('voice_join_failed', 'speaker_no_answer')),
+      )
       try {
         await page.wait(() => observer.speakerPresent())
       } finally {
@@ -354,7 +380,9 @@ export async function createHuddleBrowser(
       observer,
     }
   } catch (error) {
-    const failure = signal.aborted ? huddleFailure(signal.reason, 'browser_aborted') : huddleFailure(error, 'browser_failed')
+    const failure = signal.aborted
+      ? huddleFailure(signal.reason, 'browser_aborted')
+      : huddleFailure(error, 'browser_failed')
     abort.abort()
     await close()
     throw failure

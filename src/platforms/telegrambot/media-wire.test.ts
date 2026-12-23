@@ -1,14 +1,18 @@
 import { expect, test } from 'bun:test'
+
 import { TelegramBotClient } from './client'
 
 test.each(['photo', 'document'] as const)('multipart %s preserves topic, reply, caption, and file', async (kind) => {
   const client = await new TelegramBotClient({ retries: 0 }).login({ token: 'token' })
   const original = globalThis.fetch
   const requests: Request[] = []
-  globalThis.fetch = Object.assign(async (url: string | URL | Request, init?: RequestInit) => {
-    requests.push(new Request(url, init))
-    return Response.json({ ok: true, result: { message_id: 17 } })
-  }, { preconnect: original.preconnect })
+  globalThis.fetch = Object.assign(
+    async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push(new Request(url, init))
+      return Response.json({ ok: true, result: { message_id: 17 } })
+    },
+    { preconnect: original.preconnect },
+  )
   try {
     const bytes = { data: new Uint8Array([1, 2, 3]), filename: 'shot.png', contentType: 'image/png' }
     const options = { caption: 'caption', message_thread_id: 3, reply_to_message_id: 88 }
@@ -26,5 +30,7 @@ test.each(['photo', 'document'] as const)('multipart %s preserves topic, reply, 
     expect(file.name).toBe('shot.png')
     expect(file.type).toBe('image/png')
     expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([1, 2, 3])
-  } finally { globalThis.fetch = original }
+  } finally {
+    globalThis.fetch = original
+  }
 })

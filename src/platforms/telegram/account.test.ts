@@ -5,6 +5,8 @@ import { mkdtemp, readdir, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import * as hooks from '@/shared/pre-send-hook'
+
 import { createAccountClient } from './account'
 import { botMessageId, parseAccountMessage } from './account-message'
 import type { TelegramAccountClient } from './account-types'
@@ -1186,6 +1188,55 @@ describe('history, sends and downloads', () => {
         },
       }),
     )
+  })
+
+  it('asks the pre-send policy before every write and sends nothing it denies', async () => {
+    const { client, fake } = await started()
+    const events: hooks.PreSendEvent[] = []
+    const hook = spyOn(hooks, 'runPreSendHook').mockImplementation(async (event) => {
+      events.push(event)
+      throw new hooks.PreSendDeniedError('denied')
+    })
+    const before = fake.sent.length
+    try {
+      const writes = [
+        () => client.send('33', { kind: 'text', text: 'message', replyTo: '10', threadId: 'forum:7' }),
+        () => client.send('33', { kind: 'file', path: '/tmp/report.txt', caption: 'caption' }),
+        () => client.markRead('33', ['10']),
+        () => client.react('33', '10', '👍'),
+        () => client.unreact('33', '10', '👍'),
+        () => client.pin('33', '10'),
+        () => client.unpin('33', '10'),
+        () => client.edit('33', '10', 'updated'),
+        () => client.remove('33', ['10']),
+        () => client.setDraft('33', 'draft'),
+        () => client.markUnread('33', true),
+        () => client.typing('33'),
+      ]
+      for (const write of writes) await expect(write()).rejects.toMatchObject({ code: 'PRE_SEND_DENIED' })
+    } finally {
+      hook.mockRestore()
+    }
+
+    expect(fake.sent).toHaveLength(before)
+    expect(events.every((event) => event.platform === 'telegram' && event.account === '27')).toBe(true)
+    expect(events.every((event) => event.target.id === '33')).toBe(true)
+    expect(events.map((event) => event.action)).toEqual([
+      'reply',
+      'upload',
+      'markRead',
+      'react',
+      'react',
+      'pin',
+      'unpin',
+      'edit',
+      'delete',
+      'edit',
+      'markRead',
+      'typing',
+    ])
+    expect(events[0]).toMatchObject({ text: 'message', target: { threadId: 'forum:7' } })
+    expect(events[1]).toMatchObject({ text: 'caption', files: ['/tmp/report.txt'] })
   })
 
   it('sends exact reaction, read, pin, edit, delete, draft, unread, and typing requests', async () => {

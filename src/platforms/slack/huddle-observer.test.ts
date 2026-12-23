@@ -25,7 +25,12 @@ it('keeps main header evidence while popup owns preview and peer tiles', () => {
   observed.page({ ...snapshot, preview: 0, join: 0, peers: [], leave: 1 })
   observed.page({ ...snapshot, channelActive: 0, leave: 0, roomMembers: 0 }, 'popup')
   expect(observed.snapshot).toMatchObject({
-    preview: 1, join: 1, peers: ['U1', 'U2'], channelActive: 1, leave: 1, roomMembers: 1,
+    preview: 1,
+    join: 1,
+    peers: ['U1', 'U2'],
+    channelActive: 1,
+    leave: 1,
+    roomMembers: 1,
   })
   expect(observed.admission()).toBe('mute')
 })
@@ -44,13 +49,17 @@ it.each(['title', 'body'])('refuses the Server Error document detected from its 
     body: { textContent: location === 'body' ? 'Server Error' : '' },
     querySelectorAll: () => [],
   }
-  expect(() => runInNewContext(huddleObservationScript, {
-    document,
-    location: { href: snapshot.url },
-    MutationObserver: class { observe() {} },
-    addEventListener: () => {},
-    huddleState: (payload: string) => observed.cdp('Runtime.bindingCalled', { name: 'huddleState', payload }),
-  })).toThrow(new SlackHuddleError('voice_join_failed', 'page_unavailable'))
+  expect(() =>
+    runInNewContext(huddleObservationScript, {
+      document,
+      location: { href: snapshot.url },
+      MutationObserver: class {
+        observe() {}
+      },
+      addEventListener: () => {},
+      huddleState: (payload: string) => observed.cdp('Runtime.bindingCalled', { name: 'huddleState', payload }),
+    }),
+  ).toThrow(new SlackHuddleError('voice_join_failed', 'page_unavailable'))
 })
 
 it('accepts the popup client URL and refuses its navigation to a different channel', () => {

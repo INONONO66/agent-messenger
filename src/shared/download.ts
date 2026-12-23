@@ -4,7 +4,10 @@ export interface DownloadOptions {
 }
 
 export class DownloadError extends Error {
-  constructor(readonly code: 'too_large' | 'aborted', readonly maxBytes?: number) {
+  constructor(
+    readonly code: 'too_large' | 'aborted',
+    readonly maxBytes?: number,
+  ) {
     super(code === 'too_large' ? `Download exceeds ${maxBytes} bytes` : 'Download aborted')
     this.name = 'DownloadError'
   }

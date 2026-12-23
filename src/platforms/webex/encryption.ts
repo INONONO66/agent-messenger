@@ -1,6 +1,8 @@
 import { createCipheriv, randomBytes } from 'node:crypto'
 
-import * as jose from 'node-jose'
+import type * as Jose from 'node-jose'
+
+import { loadJose } from './optional-packages'
 
 export interface WebexKeyProvider {
   fetchKey(keyUri: string): Promise<string | null>
@@ -29,7 +31,7 @@ function toBase64Url(buffer: Buffer): string {
 
 export class WebexEncryptionService {
   private rawKeys: Map<string, string>
-  private keyCache: Map<string, jose.JWK.Key> = new Map()
+  private keyCache: Map<string, Jose.JWK.Key> = new Map()
   private keyProvider: WebexKeyProvider | null = null
 
   constructor(serializedKeys: Map<string, string>) {
@@ -44,7 +46,7 @@ export class WebexEncryptionService {
     await this.keyProvider?.close?.()
   }
 
-  async getKey(keyUri: string): Promise<jose.JWK.Key | null> {
+  async getKey(keyUri: string): Promise<Jose.JWK.Key | null> {
     const cached = this.keyCache.get(keyUri)
     if (cached) return cached
 
@@ -54,6 +56,7 @@ export class WebexEncryptionService {
     }
     if (!raw) return null
 
+    const jose = await loadJose()
     try {
       const parsed = JSON.parse(raw) as { jwk: object }
       const joseKey = await jose.JWK.asKey(parsed.jwk)
@@ -69,6 +72,7 @@ export class WebexEncryptionService {
     const key = await this.getKey(keyUri)
     if (!key) return null
 
+    const jose = await loadJose()
     try {
       // Webex desktop/web clients auto-tombstone edit activities whose JWE is missing
       // `kid` — they can't resolve the KMS key and treat the activity as malformed.
@@ -85,6 +89,7 @@ export class WebexEncryptionService {
     const key = await this.getKey(keyUri)
     if (!key) return null
 
+    const jose = await loadJose()
     try {
       const result = await jose.JWE.createDecrypt(key).decrypt(ciphertext)
       return result.plaintext.toString('utf8')
@@ -120,6 +125,7 @@ export class WebexEncryptionService {
     const key = await this.getKey(keyUri)
     if (!key) return null
 
+    const jose = await loadJose()
     try {
       return await jose.JWE.createEncrypt(
         { format: 'compact', contentAlg: 'A256GCM' },

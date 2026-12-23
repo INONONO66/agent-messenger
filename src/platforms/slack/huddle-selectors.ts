@@ -51,7 +51,9 @@ export const huddleObservationScript = `(() => {
   emit();
 })();`
 
-export function huddleClickScript(control: 'headerStart' | 'join' | 'previewMicrophone' | 'microphone' | 'useBoth' | 'leave'): string {
+export function huddleClickScript(
+  control: 'headerStart' | 'join' | 'previewMicrophone' | 'microphone' | 'useBoth' | 'leave',
+): string {
   return `(() => {
     const nodes = document.querySelectorAll(${JSON.stringify(huddleSelectors[control])});
     if (nodes.length === 0) return 'selector_missing';

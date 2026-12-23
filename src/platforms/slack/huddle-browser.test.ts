@@ -89,7 +89,8 @@ it('ignores a failed subframe document in a healthy channel', async () => {
 })
 
 it.each(['https://app.slack.com/signin', 'https://app.slack.com/workspace/signin'])(
-  'refuses initial redirect to %s before waiting for join', async (redirect) => {
+  'refuses initial redirect to %s before waiting for join',
+  async (redirect) => {
     const f = fixture()
     f.wire.redirect = redirect
     await expect(f.open()).rejects.toEqual(new SlackHuddleError('voice_join_failed', 'page_unavailable:signin'))
@@ -118,8 +119,9 @@ it('joins an active public channel when the preview renders inline', async () =>
   const browser = await f.open()
   expect(f.wire.popupOpened).toBe(false)
   expect(f.wire.main.muted).toBe(false)
-  expect(f.wire.requests.some((request) => request.method === 'Input.dispatchMouseEvent' &&
-    request.sessionId === 'session')).toBe(true)
+  expect(
+    f.wire.requests.some((request) => request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'session'),
+  ).toBe(true)
   await browser.close()
 })
 
@@ -129,9 +131,16 @@ it('uses trusted CDP clicks on each owning page after attaching the popup', asyn
   const requests = f.wire.requests
   const index = (name: string) => requests.findIndex((request) => request.method === name)
   expect(index('Target.setDiscoverTargets')).toBeLessThan(index('Input.dispatchMouseEvent'))
-  expect(requests.filter((request) => request.method === 'Runtime.addBinding' && request.sessionId === 'popup')).toHaveLength(1)
-  expect(requests.filter((request) => request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'popup').length).toBeGreaterThan(0)
-  expect(requests.filter((request) => request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'session').length).toBeGreaterThan(0)
+  expect(
+    requests.filter((request) => request.method === 'Runtime.addBinding' && request.sessionId === 'popup'),
+  ).toHaveLength(1)
+  expect(
+    requests.filter((request) => request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'popup').length,
+  ).toBeGreaterThan(0)
+  expect(
+    requests.filter((request) => request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'session')
+      .length,
+  ).toBeGreaterThan(0)
   await browser.close()
 })
 
@@ -202,9 +211,13 @@ it('call mode waits for speaker in both room evidence and popup tiles', async ()
   f.wire.state.peers = ['U1', 'U2']
   f.wire.page()
   expect(f.verified()).toBe(0)
-  f.wire.event('Network.webSocketFrameReceived', {
-    response: { opcode: 1, payloadData: JSON.stringify(room) },
-  }, 'popup')
+  f.wire.event(
+    'Network.webSocketFrameReceived',
+    {
+      response: { opcode: 1, payloadData: JSON.stringify(room) },
+    },
+    'popup',
+  )
   const browser = await joining
   expect(f.verified()).toBe(2)
   await browser.close()
@@ -220,8 +233,10 @@ it('same-identity joins choose keep-both without switching devices', async () =>
   f.wire.room.user = 'U1'
   const browser = await f.open({ ...start, seatId: 'U1' })
   const actions = f.wire.requests
-    .filter((request) => request.method === 'Runtime.evaluate' &&
-      String(request.params?.expression).includes('scrollIntoView'))
+    .filter(
+      (request) =>
+        request.method === 'Runtime.evaluate' && String(request.params?.expression).includes('scrollIntoView'),
+    )
     .map((request) => request.params?.expression)
   expect(
     actions.some(
@@ -245,13 +260,22 @@ it('accepts a same-seat device prompt on the main page before the popup opens', 
   f.wire.auth.user_id = 'U1'
   f.wire.room.user = 'U1'
   const browser = await f.open({ ...start, seatId: 'U1' })
-  expect(f.wire.requests.some((request) =>
-    request.method === 'Runtime.evaluate' && request.sessionId === 'session' &&
-    String(request.params?.expression).includes(JSON.stringify(huddleSelectors.useBoth)))).toBe(true)
-  expect(f.wire.requests.filter((request) =>
-    request.method === 'Runtime.evaluate' &&
-    String(request.params?.expression).includes('scrollIntoView') &&
-    String(request.params?.expression).includes(JSON.stringify(huddleSelectors.headerStart)))).toHaveLength(2)
+  expect(
+    f.wire.requests.some(
+      (request) =>
+        request.method === 'Runtime.evaluate' &&
+        request.sessionId === 'session' &&
+        String(request.params?.expression).includes(JSON.stringify(huddleSelectors.useBoth)),
+    ),
+  ).toBe(true)
+  expect(
+    f.wire.requests.filter(
+      (request) =>
+        request.method === 'Runtime.evaluate' &&
+        String(request.params?.expression).includes('scrollIntoView') &&
+        String(request.params?.expression).includes(JSON.stringify(huddleSelectors.headerStart)),
+    ),
+  ).toHaveLength(2)
   expect(f.wire.popupOpened).toBe(true)
   await browser.close()
 })
@@ -261,8 +285,10 @@ it('microphone route mismatch refuses readiness and terminates the browser', asy
   await expect(
     f.open(start, () => Promise.reject(new SlackHuddleError('voice_join_failed', 'audio_device_mismatch'))),
   ).rejects.toEqual(new SlackHuddleError('voice_join_failed', 'audio_device_mismatch'))
-  expect(f.wire.requests.filter((request) =>
-    request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'popup').length).toBeGreaterThan(0)
+  expect(
+    f.wire.requests.filter((request) => request.method === 'Input.dispatchMouseEvent' && request.sessionId === 'popup')
+      .length,
+  ).toBeGreaterThan(0)
   expect(f.wire.state.muted).toBe(true)
   expect(f.external.calls.every((call) => call.child.killed)).toBe(true)
 })

@@ -1,4 +1,3 @@
-import { fromRestId } from 'webex-message-handler'
 import type {
   AttachmentAction,
   DecryptedMessage,
@@ -18,8 +17,6 @@ import type {
   WebexRoomEvent,
 } from './types'
 
-export { fromRestId }
-
 // Superset of webex-message-handler's toRestId union, which omits ATTACHMENT_ACTION
 // (the resource type behind GET /v1/attachment/actions).
 export type WebexRestIdType = 'MESSAGE' | 'PEOPLE' | 'ROOM' | 'ATTACHMENT_ACTION'
@@ -28,6 +25,14 @@ export interface DecodedWebexId {
   cluster: string
   type: string
   uuid: string
+}
+
+/** The raw UUID in a Webex REST ID: what follows the last slash of the decoded `ciscospark://` URI. */
+export function fromRestId(restId: string): string {
+  const decoded = Buffer.from(restId, 'base64').toString('utf-8')
+  const lastSlash = decoded.lastIndexOf('/')
+  if (lastSlash === -1) throw new Error(`Invalid REST ID format: ${restId}`)
+  return decoded.slice(lastSlash + 1)
 }
 
 export function toRef(id: string): string {

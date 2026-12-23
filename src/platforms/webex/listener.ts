@@ -1,6 +1,5 @@
 import { EventEmitter } from 'events'
 
-import { WebexMessageHandler } from 'webex-message-handler'
 import type {
   AttachmentAction,
   DecryptedMessage,
@@ -21,6 +20,7 @@ import {
   normalizeMessage,
   normalizeRoomActivity,
 } from './id-normalizer'
+import { loadMessageHandler } from './optional-packages'
 import type {
   WebexAttachmentActionEvent,
   WebexDeletedMessageEvent,
@@ -197,6 +197,7 @@ export class WebexListener {
       return this.options._handlerFactory(config)
     }
 
+    const { WebexMessageHandler } = await loadMessageHandler()
     const wdmDevicesUrl = await discoverWdmDevicesUrl(token)
     config.mode = 'injected'
     config.fetch = createWdmRewriteFetch(wdmDevicesUrl)

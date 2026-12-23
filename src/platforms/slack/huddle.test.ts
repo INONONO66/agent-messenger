@@ -107,7 +107,9 @@ it('call mode reserves a three-minute outer deadline for admission and ringing',
   const { auth, called } = pendingAuth(client)
   const join = createHuddleJoin({ client: () => client, ...f })
   const pending = join('T1', 'C1', {
-    credentials: start.credentials, speakerId: 'U1', mode: 'call',
+    credentials: start.credentials,
+    speakerId: 'U1',
+    mode: 'call',
   }).catch((error) => error)
   await called
   expect([...f.clock.pending].map((timer) => timer.ms)).toContain(180_000)
