@@ -101,10 +101,14 @@ it('leaves another session default intact when closing interleaved audio graphs'
   expect(external.defaultSource).toBe('oni_huddle_mic_second')
   await second.close()
   expect(external.defaultSource).toBe('auto_null.monitor')
-  expect(external.calls.some((call) =>
-    call.args[0] === 'set-default-source' && call.args[1] === 'oni_huddle_mic_first' &&
-    external.calls.indexOf(call) > external.calls.findIndex((entry) =>
-      entry.args[0] === 'unload-module'))).toBe(false)
+  expect(
+    external.calls.some(
+      (call) =>
+        call.args[0] === 'set-default-source' &&
+        call.args[1] === 'oni_huddle_mic_first' &&
+        external.calls.indexOf(call) > external.calls.findIndex((entry) => entry.args[0] === 'unload-module'),
+    ),
+  ).toBe(false)
 })
 
 it('preserves a default source changed by another application', async () => {
@@ -125,8 +129,9 @@ it('reports failed default restoration while unloading all modules', async () =>
 it('restores the default after playback startup fails', async () => {
   const external = new Processes()
   external.failPlayback = true
-  await expect(createHuddleAudio('test', () => {}, new HuddleProcesses(external.spawn, new Clock())))
-    .rejects.toEqual(new SlackHuddleError('voice_join_failed', 'audio_graph_failed'))
+  await expect(createHuddleAudio('test', () => {}, new HuddleProcesses(external.spawn, new Clock()))).rejects.toEqual(
+    new SlackHuddleError('voice_join_failed', 'audio_graph_failed'),
+  )
   expect(external.defaultSource).toBe('auto_null.monitor')
   expect(external.calls.filter((call) => call.args[0] === 'unload-module')).toHaveLength(3)
 })
@@ -143,8 +148,9 @@ it('reads the default source through the supported command or JSON fallback', as
 it('refuses an empty default source with its own typed reason', async () => {
   const external = new Processes()
   external.missingDefault = true
-  await expect(createHuddleAudio('test', () => {}, new HuddleProcesses(external.spawn, new Clock())))
-    .rejects.toEqual(new SlackHuddleError('voice_join_failed', 'audio_default_unknown'))
+  await expect(createHuddleAudio('test', () => {}, new HuddleProcesses(external.spawn, new Clock()))).rejects.toEqual(
+    new SlackHuddleError('voice_join_failed', 'audio_default_unknown'),
+  )
   expect(external.calls.some((call) => call.args[0] === 'set-default-source')).toBe(false)
 })
 

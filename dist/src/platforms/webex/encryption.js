@@ -1,5 +1,5 @@
 import { createCipheriv, randomBytes } from 'node:crypto';
-import * as jose from 'node-jose';
+import { loadJose } from './optional-packages.js';
 function toBase64Url(buffer) {
     return buffer.toString('base64url');
 }
@@ -26,6 +26,7 @@ export class WebexEncryptionService {
         }
         if (!raw)
             return null;
+        const jose = await loadJose();
         try {
             const parsed = JSON.parse(raw);
             const joseKey = await jose.JWK.asKey(parsed.jwk);
@@ -41,6 +42,7 @@ export class WebexEncryptionService {
         const key = await this.getKey(keyUri);
         if (!key)
             return null;
+        const jose = await loadJose();
         try {
             // Webex desktop/web clients auto-tombstone edit activities whose JWE is missing
             // `kid` — they can't resolve the KMS key and treat the activity as malformed.
@@ -54,6 +56,7 @@ export class WebexEncryptionService {
         const key = await this.getKey(keyUri);
         if (!key)
             return null;
+        const jose = await loadJose();
         try {
             const result = await jose.JWE.createDecrypt(key).decrypt(ciphertext);
             return result.plaintext.toString('utf8');
@@ -87,6 +90,7 @@ export class WebexEncryptionService {
         const key = await this.getKey(keyUri);
         if (!key)
             return null;
+        const jose = await loadJose();
         try {
             return await jose.JWE.createEncrypt({ format: 'compact', contentAlg: 'A256GCM' }, { key, header: { alg: 'dir', kid: keyUri }, reference: null }).final(JSON.stringify(scr), 'utf8');
         }

@@ -4,6 +4,7 @@ import type { DiscordGatewayAdapterCreator, VoiceConnection, AudioPlayer, AudioR
 import { z } from 'zod'
 
 import { EventQueue } from '../../shared/event-queue'
+import { loadOptional, MissingDependencyError } from '../../shared/optional-dependency'
 import type { DiscordBotListener } from './listener'
 import type { DiscordVoiceServerUpdate, DiscordVoiceStateUpdate } from './types'
 
@@ -19,6 +20,7 @@ const VoicePayload = z.object({
 
 export type DiscordVoiceErrorCode =
   | 'voice_not_ready'
+  | 'voice_dependency_missing'
   | 'voice_busy'
   | 'voice_aborted'
   | 'voice_join_failed'
@@ -101,7 +103,14 @@ export interface VoiceSeams {
 }
 
 async function defaultSeams(): Promise<VoiceSeams> {
-  const [voice, prism] = await Promise.all([import('@discordjs/voice'), import('prism-media')])
+  const [voice, prism] = await loadOptional('Discord voice', ['@discordjs/voice', 'prism-media', 'opusscript'], () =>
+    Promise.all([
+      import('@discordjs/voice'),
+      import('prism-media'),
+      // prism-media looks for a codec only when it decodes, which is after the join; look before it.
+      import('@discordjs/opus').catch(() => import('opusscript')),
+    ]),
+  )
   return {
     join: voice.joinVoiceChannel,
     ready: async (connection, signal) => {
@@ -279,6 +288,7 @@ export async function joinVoice(
     cleanup()
     if (error instanceof DiscordVoiceError) throw error
     if (signal?.aborted) throw new DiscordVoiceError('voice_aborted')
+    if (error instanceof MissingDependencyError) throw new DiscordVoiceError('voice_dependency_missing', error)
     throw new DiscordVoiceError('voice_join_failed', error instanceof Error ? error : undefined)
   }
 }

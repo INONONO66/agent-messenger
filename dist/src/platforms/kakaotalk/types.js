@@ -111,6 +111,11 @@ export const KakaoLeaveChatResultSchema = z.object({
     status_code: z.number(),
     chat_id: z.string(),
 });
+export const KakaoChannelChatSchema = z.object({
+    chat_id: z.string(),
+    channel_user_id: z.string(),
+    channel_name: z.string().nullable(),
+});
 export const KakaoTypingResultSchema = z.object({
     success: z.boolean(),
     status_code: z.number(),

@@ -15,6 +15,10 @@ export declare function getAction(chatId: string, messageId: string, options: {
 export declare function sendAction(chatId: string, content: string, options: {
     pretty?: boolean;
     format?: string;
+    replyTo?: string;
+}): Promise<void>;
+export declare function typingAction(chatId: string, options: {
+    pretty?: boolean;
 }): Promise<void>;
 export declare function editAction(chatId: string, messageId: string, content: string, options: {
     pretty?: boolean;

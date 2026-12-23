@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isPreSendHookConfigured, runPreSendHook } from '../../shared/pre-send-hook.js';
 import { escapeHtml, markdownToHtml, stripMarkdown } from '../../shared/utils/markdown-to-html.js';
 import { WebexCredentialManager } from './credential-manager.js';
 import { WebexEncryptionService } from './encryption.js';
@@ -11,6 +12,7 @@ const MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 100;
 export class WebexClient {
     token = null;
+    accountId;
     deviceUrl = null;
     tokenType = null;
     buckets = new Map();
@@ -19,11 +21,14 @@ export class WebexClient {
     clusteredRoomIds = new Map();
     roomIdLookups = new Map();
     roomResolutionWarningPrefix;
+    platform;
     constructor(options = {}) {
         this.roomResolutionWarningPrefix = options.roomResolutionWarningPrefix ?? '[webex]';
+        this.platform = options.platform ?? 'webex';
     }
     async login(credentials) {
         if (credentials) {
+            this.accountId = undefined;
             if (!credentials.token) {
                 throw new WebexError('Token is required', 'missing_token');
             }
@@ -44,6 +49,7 @@ export class WebexClient {
             throw new WebexError('No Webex credentials found. Run "auth login" to authenticate.', 'no_credentials');
         }
         this.token = token;
+        this.accountId = config?.userId;
         this.deviceUrl = config?.deviceUrl ?? null;
         this.tokenType = config?.tokenType ?? null;
         this.initializeEncryption(token, {
@@ -289,6 +295,14 @@ export class WebexClient {
             body.parentId = resolvedOptions.parentId;
         if (resolvedOptions?.files?.length)
             body.files = resolvedOptions.files;
+        await runPreSendHook({
+            version: 1,
+            platform: this.platform,
+            account: this.accountId,
+            action: resolvedOptions?.parentId ? 'reply' : 'send',
+            target: { id: resolvedRoomId, threadId: resolvedOptions?.parentId },
+            text,
+        });
         return normalizeSdkMessage(await this.request('POST', '/messages', body));
     }
     async setTyping(roomId, typing = true) {
@@ -297,6 +311,13 @@ export class WebexClient {
         }
         const resolvedRoomId = await this.resolveRoomId(roomId);
         const convUuid = this.decodeConvUuid(resolvedRoomId);
+        await runPreSendHook({
+            version: 1,
+            platform: this.platform,
+            account: this.accountId,
+            action: 'typing',
+            target: { id: resolvedRoomId },
+        });
         await this.internalRequest(`/conversations/${convUuid}/status/typing`, {
             method: 'POST',
             body: JSON.stringify({
@@ -408,6 +429,17 @@ export class WebexClient {
         if (encryptionKeyUrl) {
             activity['encryptionKeyUrl'] = encryptionKeyUrl;
         }
+        if (options?.parentId) {
+            activity['parent'] = { id: this.toMessageRef(options.parentId), type: 'reply' };
+        }
+        await runPreSendHook({
+            version: 1,
+            platform: this.platform,
+            account: this.accountId,
+            action: options?.parentId ? 'reply' : 'send',
+            target: { id: roomId, threadId: options?.parentId },
+            text,
+        });
         const result = await this.internalRequest('/activities', {
             method: 'POST',
             body: JSON.stringify(activity),
@@ -425,6 +457,14 @@ export class WebexClient {
         const body = options?.markdown
             ? { toPersonEmail: personEmail, markdown: text }
             : { toPersonEmail: personEmail, text };
+        await runPreSendHook({
+            version: 1,
+            platform: this.platform,
+            account: this.accountId,
+            action: 'send',
+            target: { id: personEmail, kind: 'user' },
+            text,
+        });
         return normalizeSdkMessage(await this.request('POST', '/messages', body));
     }
     async findDirectRoomByEmail(email) {
@@ -479,6 +519,13 @@ export class WebexClient {
             const convId = activity.target?.id;
             if (!convId)
                 throw new WebexError('Cannot determine conversation for activity', 'internal_error');
+            await runPreSendHook({
+                version: 1,
+                platform: this.platform,
+                account: this.accountId,
+                action: 'delete',
+                target: { id: convId },
+            });
             await this.internalRequest('/activities', {
                 method: 'POST',
                 body: JSON.stringify({
@@ -488,6 +535,16 @@ export class WebexClient {
                 }),
             });
             return;
+        }
+        if (await isPreSendHookConfigured()) {
+            const message = await this.getMessage(messageId);
+            await runPreSendHook({
+                version: 1,
+                platform: this.platform,
+                account: this.accountId,
+                action: 'delete',
+                target: { id: message.roomId },
+            });
         }
         return this.request('DELETE', `/messages/${this.resolveMessageId(messageId)}`);
     }
@@ -510,6 +567,14 @@ export class WebexClient {
             if (encryptionKeyUrl) {
                 activity['encryptionKeyUrl'] = encryptionKeyUrl;
             }
+            await runPreSendHook({
+                version: 1,
+                platform: this.platform,
+                account: this.accountId,
+                action: 'edit',
+                target: { id: resolvedRoomId },
+                text,
+            });
             const result = await this.internalRequest('/activities', {
                 method: 'POST',
                 body: JSON.stringify(activity),
@@ -522,6 +587,14 @@ export class WebexClient {
             return this.activityToMessage(result, resolvedRoomId);
         }
         const body = options?.markdown ? { roomId: resolvedRoomId, markdown: text } : { roomId: resolvedRoomId, text };
+        await runPreSendHook({
+            version: 1,
+            platform: this.platform,
+            account: this.accountId,
+            action: 'edit',
+            target: { id: resolvedRoomId },
+            text,
+        });
         return normalizeSdkMessage(await this.request('PUT', `/messages/${this.resolveMessageId(messageId)}`, body));
     }
     async listPeople(options) {
@@ -564,6 +637,14 @@ export class WebexClient {
     }
     async uploadFile(roomId, file, options) {
         const resolvedRoomId = await this.resolveRoomId(roomId);
+        await runPreSendHook({
+            version: 1,
+            platform: this.platform,
+            account: this.accountId,
+            action: 'upload',
+            target: { id: resolvedRoomId, threadId: options?.parentId ? this.resolveMessageId(options.parentId) : undefined },
+            text: options?.text,
+        });
         if (this.useInternalAPI) {
             return this.uploadFileInternal(resolvedRoomId, file, options);
         }

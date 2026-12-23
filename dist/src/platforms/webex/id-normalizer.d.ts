@@ -1,13 +1,13 @@
-import { fromRestId } from 'webex-message-handler';
 import type { AttachmentAction, DecryptedMessage, DeletedMessage, MembershipActivity, RoomActivity } from 'webex-message-handler';
 import type { WebexAttachmentActionEvent, WebexDeletedMessageEvent, WebexMembership, WebexMembershipEvent, WebexMessage, WebexMessageEvent, WebexPerson, WebexRoomEvent } from './types.js';
-export { fromRestId };
 export type WebexRestIdType = 'MESSAGE' | 'PEOPLE' | 'ROOM' | 'ATTACHMENT_ACTION';
 export interface DecodedWebexId {
     cluster: string;
     type: string;
     uuid: string;
 }
+/** The raw UUID in a Webex REST ID: what follows the last slash of the decoded `ciscospark://` URI. */
+export declare function fromRestId(restId: string): string;
 export declare function toRef(id: string): string;
 export declare function decodeWebexId(restId: string): DecodedWebexId | null;
 /**

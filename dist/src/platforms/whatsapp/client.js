@@ -1,8 +1,8 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import makeWASocket, { DisconnectReason, fetchLatestBaileysVersion, makeCacheableSignalKeyStore, useMultiFileAuthState, } from '@whiskeysockets/baileys';
-import pino from 'pino';
+import { loadOptional } from '../../shared/optional-dependency.js';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { extractMessageText, getMessageType, jidToType, WhatsAppError, } from './types.js';
 const MAX_MESSAGES_PER_CHAT = 500;
 function toTimestampMs(ts) {
@@ -56,7 +56,6 @@ function summarizeChat(chat, lastMessage) {
 export class WhatsAppClient {
     sock = null;
     authDir = null;
-    logger;
     chats = new Map();
     messages = new Map();
     contacts = new Map();
@@ -65,9 +64,6 @@ export class WhatsAppClient {
     authCompleteResolve = null;
     authCompleteReject = null;
     storePath = null;
-    constructor() {
-        this.logger = pino({ level: 'fatal' });
-    }
     async login(credentials) {
         if (credentials) {
             this.authDir = credentials.authDir;
@@ -121,15 +117,17 @@ export class WhatsAppClient {
     }
     async createSocket() {
         this.ensureAuth();
-        const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
-        const { version } = await fetchLatestBaileysVersion();
-        const sock = makeWASocket({
+        const [baileys, { default: pino }] = await loadOptional('WhatsApp', ['@whiskeysockets/baileys', 'pino'], () => Promise.all([import('@whiskeysockets/baileys'), import('pino')]));
+        const logger = pino({ level: 'fatal' });
+        const { state, saveCreds } = await baileys.useMultiFileAuthState(this.authDir);
+        const { version } = await baileys.fetchLatestBaileysVersion();
+        const sock = baileys.default({
             auth: {
                 creds: state.creds,
-                keys: makeCacheableSignalKeyStore(state.keys, this.logger),
+                keys: baileys.makeCacheableSignalKeyStore(state.keys, logger),
             },
             version,
-            logger: this.logger,
+            logger,
             syncFullHistory: true,
             markOnlineOnConnect: false,
             generateHighQualityLinkPreview: false,
@@ -137,7 +135,7 @@ export class WhatsAppClient {
             getMessage: async () => undefined,
         });
         this.sock = sock;
-        return { sock, saveCreds };
+        return { sock, saveCreds, DisconnectReason: baileys.DisconnectReason };
     }
     async connect() {
         this.ensureAuth();
@@ -156,7 +154,7 @@ export class WhatsAppClient {
                 outerReject(err instanceof Error ? err : new WhatsAppError(String(err), 'connect_error'));
             };
             const attempt = async () => {
-                const { sock, saveCreds } = await this.createSocket();
+                const { sock, saveCreds, DisconnectReason } = await this.createSocket();
                 this.setupBufferListeners(sock, saveCreds);
                 sock.ev.on('connection.update', (update) => {
                     const { connection, lastDisconnect } = update;
@@ -226,7 +224,7 @@ export class WhatsAppClient {
                 }
             };
             const attempt = async () => {
-                const { sock, saveCreds } = await this.createSocket();
+                const { sock, saveCreds, DisconnectReason } = await this.createSocket();
                 this.setupBufferListeners(sock, saveCreds);
                 let pairingRequested = false;
                 sock.ev.on('connection.update', async (update) => {
@@ -327,7 +325,7 @@ export class WhatsAppClient {
                 }
             };
             const attempt = async () => {
-                const { sock, saveCreds } = await this.createSocket();
+                const { sock, saveCreds, DisconnectReason } = await this.createSocket();
                 this.setupBufferListeners(sock, saveCreds);
                 sock.ev.on('connection.update', async (update) => {
                     const { connection, lastDisconnect, qr } = update;
@@ -512,6 +510,14 @@ export class WhatsAppClient {
         if (!this.sock)
             throw new WhatsAppError('Not connected', 'not_connected');
         const resolvedJid = resolveJid(jid);
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsapp',
+            action: 'send',
+            target: { id: resolvedJid },
+            account: this.sock.user?.id,
+            text,
+        });
         const result = await this.sock.sendMessage(resolvedJid, { text });
         if (!result) {
             throw new WhatsAppError('Failed to send message', 'send_failed');
@@ -546,6 +552,13 @@ export class WhatsAppClient {
         if (!this.sock)
             throw new WhatsAppError('Not connected', 'not_connected');
         const resolvedJid = resolveJid(jid);
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsapp',
+            action: 'react',
+            target: { id: resolvedJid },
+            account: this.sock.user?.id,
+        });
         await this.sock.sendMessage(resolvedJid, {
             react: { text: emoji, key: { remoteJid: resolvedJid, fromMe, id: messageId } },
         });
@@ -554,6 +567,14 @@ export class WhatsAppClient {
         if (!this.sock)
             throw new WhatsAppError('Not connected', 'not_connected');
         const resolvedJid = resolveJid(jid);
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsapp',
+            action: 'edit',
+            target: { id: resolvedJid },
+            account: this.sock.user?.id,
+            text,
+        });
         const result = await this.sock.sendMessage(resolvedJid, {
             text,
             edit: { remoteJid: resolvedJid, fromMe: true, id: messageId },

@@ -5,10 +5,11 @@ export declare class SlackError extends Error {
     constructor(message: string, code: string);
 }
 export declare class SlackClient {
-    private readonly options;
     private client;
+    private authTeam;
     private token;
     private cookie;
+    private readonly retries;
     constructor(options?: {
         readonly retries?: number;
     });
@@ -16,6 +17,8 @@ export declare class SlackClient {
         token: string;
         cookie: string;
     }): Promise<this>;
+    private authorizeWrite;
+    private assertCurrentClient;
     private ensureAuth;
     private withRetry;
     private sleep;

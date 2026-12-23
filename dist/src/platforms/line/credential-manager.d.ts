@@ -1,6 +1,6 @@
 import type { LineAccountCredentials, LineConfig } from './types.js';
 export declare class LineCredentialManager {
-    private configDir;
+    readonly configDir: string;
     private credentialsPath;
     constructor(configDir?: string);
     load(): Promise<LineConfig>;

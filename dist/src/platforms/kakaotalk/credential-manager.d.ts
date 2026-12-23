@@ -5,15 +5,21 @@ export interface PendingLoginState {
     email: string;
     created_at: string;
 }
+export declare const CREDENTIALS_LOCK_TIMEOUT = "credentials_lock_timeout";
 export declare class KakaoCredentialManager {
+    private readonly lockTimeoutMs;
     private configDir;
     private credentialsPath;
+    private lockPath;
     private pendingLoginPath;
-    constructor(configDir?: string);
+    constructor(configDir?: string, lockTimeoutMs?: number);
+    private withLock;
     load(): Promise<KakaoConfig>;
     save(config: KakaoConfig): Promise<void>;
+    private write;
     getAccount(id?: string): Promise<KakaoAccountCredentials | null>;
     setAccount(account: KakaoAccountCredentials): Promise<void>;
+    replaceAccountIfUnchanged(expected: KakaoAccountCredentials, next: KakaoAccountCredentials): Promise<boolean>;
     removeAccount(id: string): Promise<void>;
     listAccounts(): Promise<Array<KakaoAccountCredentials & {
         is_current: boolean;

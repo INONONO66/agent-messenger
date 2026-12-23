@@ -1,7 +1,7 @@
 ---
 name: agent-kakaotalk
 description: Interact with KakaoTalk - send messages, read chats, manage conversations
-version: 2.43.0
+version: 2.45.1
 allowed-tools: Bash(agent-kakaotalk:*)
 metadata:
   openclaw:
@@ -253,6 +253,10 @@ agent-kakaotalk auth use <account-id>
 # Check status of specific account
 agent-kakaotalk auth status --account <account-id>
 
+# Renew an expired access token (no password or phone needed)
+agent-kakaotalk auth refresh
+agent-kakaotalk auth refresh --account <account-id>
+
 # Remove specific account
 agent-kakaotalk auth logout --account <account-id>
 ```
@@ -302,6 +306,24 @@ Output includes:
 - `active_members` — number of active members
 - `unread_count` — unread message count
 - `last_message` — most recent message preview, including `author_name` when the sender's nickname is known from the chat list (otherwise `null`)
+
+### Chat Open (KakaoTalk Channel)
+
+```bash
+# Add a KakaoTalk Channel and print its 1:1 chat room (PlusChat).
+# --channel takes the _xxxx id from the channel URL (pf.kakao.com/_xxxx) or the channel's numeric user ID.
+agent-kakaotalk chat open --channel _xxxx
+agent-kakaotalk chat open --channel _xxxx --pretty
+agent-kakaotalk chat open --channel _xxxx --account <account-id>
+```
+
+Output (JSON by default; `--pretty` pretty-prints the same JSON):
+
+```json
+{ "chat_id": "4990167734483578", "channel_user_id": "380397817", "channel_name": "Snapsun" }
+```
+
+Use `chat_id` with `message send` / `message list` like any other room. The room is created by adding the channel, exactly as tapping "Add channel" in the app does: the account becomes a subscriber and may receive the channel's messages (block the channel in the app to undo). Opening an already-added channel returns the same room. The channel is looked up through its public profile before anything is added, so a regular user's ID is rejected (`channel_not_found`) instead of being added as a friend. Uses HTTPS only, no LOCO login.
 
 ### Chat Leave
 
@@ -511,7 +533,7 @@ agent-kakaotalk message mark-read <chat-id> <log-id> --link-id <li>   # open cha
 # Show the typing indicator ("..." dots) in a chat room for ~5s
 agent-kakaotalk message typing <chat-id>
 agent-kakaotalk message typing <chat-id> --pretty
-agent-kakaotalk message typing <chat-id> --link-id <li>   # open chats only
+agent-kakaotalk message typing <chat-id> --link-id <li>   # optional open-chat link id override
 
 # Use a specific account
 agent-kakaotalk message list <chat-id> --account <account-id>
@@ -668,7 +690,7 @@ Errors are printed as `{"error": "..."}` (plus `code` when available, see [Error
 Notes:
 - One pulse lasts about 5 seconds on the recipient's client. To keep the indicator up while you prepare a long reply, call it again every few seconds and stop once the reply is sent.
 - Each CLI invocation logs in and opens its own LOCO connection. For frequent pulses (for example re-firing every 3s), prefer the SDK (`client.sendTyping()` on one long-lived client) over calling the CLI repeatedly.
-- For open chats pass `--link-id <li>` (the `li` field on the open chat), the same value `mark-read` takes. The CLI does not look it up for you; for normal chats leave it out.
+- Open chats need the room's link id, and the CLI resolves it for you: from the login snapshot when the room is there, otherwise through a read-only `CHATINFO` lookup. Pass `--link-id <li>` only to override it. (`mark-read` still requires `--link-id` for open chats.)
 - Like every LOCO write, this is an unofficial protocol call from a sub-device slot. Send it only when you are actually about to reply; avoid tight loops.
 
 #### Message List Output
@@ -826,7 +848,7 @@ Some failures do not go through that handler, so check the exit code first and r
 - `member kick` without `--force`, and `success: false` results from `message upload`, `message mark-read`, `message typing`, `member kick`, `member kick-list`, and `member unkick` print their result JSON to stdout and exit 1.
 - `message send` prints its result JSON to stdout but currently exits 0 even when the result reports `success: false`. Check the `success` field of its output.
 
-When the underlying error carries a machine-readable code, it is included as `code`. Branch on `code` rather than matching the English `error` text, which may change. Errors without a code (like the one above) omit the field.
+When the underlying error carries a machine-readable code, it is included as `code`. Branch on `code` rather than matching the English `error` text, which may change. Errors without a code (like the one above) omit the field. When the server rejected the request with a numeric status, it is included as `serverStatus` (for example `-950` for an expired token).
 
 ```json
 {
@@ -838,10 +860,21 @@ When the underlying error carries a machine-readable code, it is included as `co
 Codes you are likely to see:
 
 - `delivery_unknown` — a send was written but not confirmed. The message may have been delivered; check `message list` before resending.
-- `invalid_access_token` — the stored token was rejected (server status -950). Run `auth login`.
+- `invalid_access_token` — the stored token was rejected (server status -950). Run the `auth refresh --account <id>` command from the message once (it names the account that failed), then retry the command. If refresh fails, or the message says the credential was extracted from the desktop app, run `auth login`.
+- `refresh_token_missing` / `refresh_credentials_missing` / `refresh_unsupported_auth_method` / `refresh_rejected` — `auth refresh` cannot renew this credential (`refresh_rejected` includes `server_status`). Run `auth login`.
+- `refresh_account_changed` — the account was logged out or logged in again during the refresh; nothing was saved. Retry the original command; it uses whatever credential is stored now.
+- `refresh_persist_failed` — Kakao issued new tokens but saving them failed; the credential file is unchanged. Run `auth login` if the next refresh fails.
+- `refresh_persist_incomplete` — the new tokens were saved, but a step after the save failed. The saved credential can be used; check it with `auth status`.
+- `credentials_unreadable` — the credentials file could not be read or parsed. Ask the user before removing it; then run `auth login`.
+- `refresh_http_error` / `refresh_timeout` / `refresh_request_failed` / `refresh_malformed_response` — the refresh request failed. Don't loop on `auth refresh`; ask the user before retrying or re-authenticating.
 - `login_rejected` — the server rejected the login with another status (see the message).
 - `invalid_mention` — a `--mention` target's `@<name>` is not in the text. Nothing was sent.
 - `reply_target_not_found` — the `--reply-to` log-id is not in the latest 100 messages. Nothing was sent; use `--reply-to-json` for older messages.
+- `invalid_channel` — the `chat open --channel` value is not a `_xxxx` id or a numeric user ID. No request was made.
+- `channel_not_found` — `chat open --channel` found no KakaoTalk Channel with that id. Nothing was added; check the id.
+- `channel_lookup_failed` — the channel profile lookup failed with another HTTP status (see the message, e.g. 429 or 503). Nothing was added; retry later.
+- `add_channel_failed` — adding the channel failed. When the server rejected it with a status, `serverStatus` is set (-950 means the stored token expired); an HTTP failure has the status only in the message.
+- `channel_chat_missing` — the channel was added but the server returned no 1:1 chat room.
 - `invalid_chat_id` / `invalid_link_id` / `invalid_log_id` — a numeric argument was malformed. Nothing was sent.
 
 Common errors:

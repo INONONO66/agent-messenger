@@ -53,6 +53,8 @@ export declare class DiscordClient {
     private updateBucket;
     private handleRateLimitResponse;
     private sleep;
+    private withTimeout;
+    private readErrorBody;
     private request;
     private requestFormData;
     testAuth(): Promise<DiscordUser>;

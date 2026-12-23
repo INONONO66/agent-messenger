@@ -6,7 +6,10 @@ import { HuddleProcesses } from './huddle-process.js';
 import { removeHuddleProfile } from './huddle-profile.js';
 import { huddleClickScript, huddleObservationScript } from './huddle-selectors.js';
 const Empty = z.object({});
-const Evaluation = z.object({ result: z.object({ value: z.unknown().optional() }), exceptionDetails: z.unknown().optional() });
+const Evaluation = z.object({
+    result: z.object({ value: z.unknown().optional() }),
+    exceptionDetails: z.unknown().optional(),
+});
 const Auth = z.object({ ok: z.literal(true), team_id: z.string(), user_id: z.string() });
 const Click = z.union([
     z.object({ x: z.number(), y: z.number() }),
@@ -153,7 +156,8 @@ export async function createHuddleBrowser(input, options, dependencies = {}) {
                 throw new SlackHuddleError('voice_join_failed', 'cdp_closed');
             const result = await cdp.command('Runtime.evaluate', Evaluation, {
                 sessionId,
-                params: { expression, returnByValue: true, awaitPromise: true }, step: invalid,
+                params: { expression, returnByValue: true, awaitPromise: true },
+                step: invalid,
             });
             if (result.exceptionDetails)
                 throw new SlackHuddleError('voice_join_failed', 'page_script_failed');
@@ -163,13 +167,13 @@ export async function createHuddleBrowser(input, options, dependencies = {}) {
             return value.data;
         },
         async click(control) {
-            const owner = control === 'headerStart' || control === 'leave' || !popupId
-                ? sessionId : popupId;
+            const owner = control === 'headerStart' || control === 'leave' || !popupId ? sessionId : popupId;
             if (!cdp || !owner)
                 throw new SlackHuddleError('voice_join_failed', 'selector_missing');
             const result = await cdp.command('Runtime.evaluate', Evaluation, {
                 sessionId: owner,
-                params: { expression: huddleClickScript(control), returnByValue: true }, step: control,
+                params: { expression: huddleClickScript(control), returnByValue: true },
+                step: control,
             });
             if (result.exceptionDetails)
                 throw new SlackHuddleError('voice_join_failed', 'page_script_failed');
@@ -233,26 +237,39 @@ export async function createHuddleBrowser(input, options, dependencies = {}) {
         sessionId = attached.sessionId;
         active.observe((method, params, session) => {
             if (method === 'Target.targetCreated') {
-                const created = z.object({ targetInfo: z.object({
-                        targetId: z.string(), openerId: z.string().optional(), type: z.string(),
-                    }) }).safeParse(params);
-                if (created.success && created.data.targetInfo.openerId === target.targetId &&
+                const created = z
+                    .object({
+                    targetInfo: z.object({
+                        targetId: z.string(),
+                        openerId: z.string().optional(),
+                        type: z.string(),
+                    }),
+                })
+                    .safeParse(params);
+                if (created.success &&
+                    created.data.targetInfo.openerId === target.targetId &&
                     created.data.targetInfo.type === 'page') {
                     popupTargetCreated = true;
-                    void active.command('Target.attachToTarget', z.object({ sessionId: z.string() }), {
+                    void active
+                        .command('Target.attachToTarget', z.object({ sessionId: z.string() }), {
                         params: { targetId: created.data.targetInfo.targetId, flatten: true },
-                    }).then(async ({ sessionId: popup }) => {
+                    })
+                        .then(async ({ sessionId: popup }) => {
                         popupId = popup;
                         for (const name of ['Runtime.enable', 'Page.enable', 'Network.enable'])
                             await active.command(name, Empty, { sessionId: popup });
                         await active.command('Runtime.addBinding', Empty, { sessionId: popup, params: { name: 'huddleState' } });
                         await active.command('Page.addScriptToEvaluateOnNewDocument', z.object({ identifier: z.string() }), {
-                            sessionId: popup, params: { source: huddleObservationScript },
+                            sessionId: popup,
+                            params: { source: huddleObservationScript },
                         });
-                        await active.command('Runtime.evaluate', Evaluation, { sessionId: popup,
-                            params: { expression: huddleObservationScript, returnByValue: true }, step: 'popup_observation',
+                        await active.command('Runtime.evaluate', Evaluation, {
+                            sessionId: popup,
+                            params: { expression: huddleObservationScript, returnByValue: true },
+                            step: 'popup_observation',
                         });
-                    }).catch((error) => fail(huddleFailure(error, 'popup_attach_failed').detail));
+                    })
+                        .catch((error) => fail(huddleFailure(error, 'popup_attach_failed').detail));
                 }
             }
             if (session !== sessionId && session !== popupId)
@@ -273,9 +290,12 @@ export async function createHuddleBrowser(input, options, dependencies = {}) {
         try {
             observer.beginNavigation();
             await Promise.all([
-                active.command('Page.navigate', z.object({ frameId: z.string() }), {
-                    sessionId, params: { url: `https://app.slack.com/client/${input.workspaceId}/${input.channelId}` },
-                }).then(({ frameId }) => observer.navigated(frameId)),
+                active
+                    .command('Page.navigate', z.object({ frameId: z.string() }), {
+                    sessionId,
+                    params: { url: `https://app.slack.com/client/${input.workspaceId}/${input.channelId}` },
+                })
+                    .then(({ frameId }) => observer.navigated(frameId)),
                 loaded,
             ]);
         }
@@ -337,7 +357,9 @@ export async function createHuddleBrowser(input, options, dependencies = {}) {
         };
     }
     catch (error) {
-        const failure = signal.aborted ? huddleFailure(signal.reason, 'browser_aborted') : huddleFailure(error, 'browser_failed');
+        const failure = signal.aborted
+            ? huddleFailure(signal.reason, 'browser_aborted')
+            : huddleFailure(error, 'browser_failed');
         abort.abort();
         await close();
         throw failure;

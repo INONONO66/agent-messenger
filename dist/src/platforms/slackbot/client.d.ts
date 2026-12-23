@@ -4,10 +4,13 @@ import type { SlackBookmark } from '../slack/types.js';
 import { type SlackChannel, type SlackFile, type SlackMessage, type SlackUser } from './types.js';
 export declare class SlackBotClient {
     private client;
+    private authTeam;
     private token;
     login(credentials?: {
         token: string;
     }): Promise<this>;
+    private authorizeWrite;
+    private assertCurrentClient;
     private ensureAuth;
     private withRetry;
     private sleep;

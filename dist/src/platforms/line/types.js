@@ -40,6 +40,7 @@ export const LineMessageSchema = z.object({
     })
         .optional(),
     content_type: z.string(),
+    reply_to_message_id: z.string().optional(),
     sent_at: z.string(),
 });
 export const LineProfileSchema = z.object({

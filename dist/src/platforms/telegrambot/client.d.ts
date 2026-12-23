@@ -95,6 +95,7 @@ export declare class TelegramBotClient {
     login(credentials?: {
         token: string;
     }): Promise<this>;
+    private authorizeWrite;
     private ensureAuth;
     private buildUrl;
     private sleep;

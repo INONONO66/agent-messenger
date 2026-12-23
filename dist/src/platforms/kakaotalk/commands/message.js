@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { Command } from 'commander';
 import { handleError } from '../../../shared/utils/error-handler.js';
+import { exactInteger, parseJsonPreservingIntegers } from '../../../shared/utils/exact-json.js';
 import { formatOutput } from '../../../shared/utils/output.js';
 import { KakaoTalkError } from '../client.js';
-import { exactInteger, parseJsonPreservingIntegers } from '../protocol/exact-json.js';
 import { withKakaoClient } from './shared.js';
 async function listAction(chatId, options) {
     try {
@@ -288,7 +288,7 @@ export const messageCommand = new Command('message')
     .description('Send a single typing-indicator pulse to a chat room (shows the "..." dots for ~5s)')
     .argument('<chat-id>', 'Chat room ID')
     .option('--account <id>', 'Use a specific KakaoTalk account')
-    .option('--link-id <li>', 'Open-chat link ID (open chats only)')
+    .option('--link-id <li>', 'Open-chat link ID override (resolved automatically when omitted)')
     .option('--pretty', 'Pretty print JSON output')
     .action(typingAction));
 //# sourceMappingURL=message.js.map

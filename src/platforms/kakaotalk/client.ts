@@ -1,5 +1,7 @@
 import { Long } from 'bson'
 
+import { PreSendDeniedError, runPreSendHook } from '@/shared/pre-send-hook'
+import { exactInteger, parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
 import { warn } from '@/shared/utils/stderr'
 
 import { type AttachmentInput, type ResolvedAttachment, planAttachments } from './attachment-router'
@@ -10,7 +12,6 @@ import { sha1Hex } from './media-upload'
 import { buildMentions, extractMentions } from './mention'
 import { LANG, PC_OS_NAME, getLocoDeviceConfig } from './protocol/config'
 import { LocoPacketTimeoutError } from './protocol/connection'
-import { exactInteger, parseJsonPreservingIntegers } from './protocol/exact-json'
 import { isSyntheticConnectionClose } from './protocol/login-response'
 import { uploadMediaToLoco, uploadMultiMediaEntry } from './protocol/media-uploader'
 import { createMessageIdGenerator } from './protocol/message-id'
@@ -21,6 +22,7 @@ import { extractReadWatermarks } from './read-status'
 import { KakaoSyncStateStore } from './sync-state-store'
 import {
   KAKAO_MESSAGE_TYPE,
+  type KakaoChannelChat,
   type KakaoChat,
   type KakaoDeviceType,
   type KakaoKickedMember,
@@ -33,6 +35,7 @@ import {
   type KakaoMemberSnapshotIncompleteReason,
   type KakaoMemberSnapshotOptions,
   type KakaoMention,
+  type KakaoAccountCredentials,
   type KakaoMentionInput,
   type KakaoMessage,
   type KakaoMessagePage,
@@ -64,6 +67,8 @@ export type KakaoTalkGetChatFailureReason =
   | 'synthetic_connection_close'
   | 'chat_info_absent'
   | 'transport_or_unknown'
+
+const CHANNEL_PROFILE_URL = 'https://pf.kakao.com/rocket-web/web/v2/profiles'
 
 export class KakaoTalkError extends Error {
   code: string
@@ -428,7 +433,7 @@ async function resolveOpenLinkId(
   const response = await session.getChannelInfo(parsedChatId)
   assertLocoOk(response, 'CHATINFO')
   const info = extractChannelInfo(response.body as Record<string, unknown>, longToString(parsedChatId))
-  return getOpenLinkId({ li: info.li })
+  return isOpenKakaoChatType(info.type) ? getOpenLinkId({ li: info.li }) : null
 }
 
 // Kick-list operations are scoped to an open chat link. Refuse locally instead of
@@ -521,6 +526,7 @@ function wrapError(
   code: string,
   options?: { classifyResponseFailure?: boolean; classifyGetChatFailure?: boolean },
 ): KakaoTalkError {
+  if (error instanceof PreSendDeniedError) throw error
   if (error instanceof KakaoTalkError) {
     const responseFailureKind =
       error.responseFailureKind ?? (options?.classifyResponseFailure ? 'transient_or_unknown' : undefined)
@@ -961,6 +967,7 @@ export class KakaoTalkClient {
   private userId: string | null = null
   private deviceUuid: string | null = null
   private deviceType: KakaoDeviceType = 'tablet'
+  private storedAccount: Pick<KakaoAccountCredentials, 'account_id' | 'auth_method'> | null = null
   private state: SessionState | null = null
   private initPromise: Promise<SessionState> | null = null
   private closed = false
@@ -968,6 +975,10 @@ export class KakaoTalkClient {
   private pushHandlers = new Set<KakaoPushHandler>()
   private sessionEventHandlers = new Set<KakaoSessionEventHandler>()
   private nameCache = new MemberNameCache()
+  // Typing pulses repeat every few seconds; remember each room's link id lookup
+  // (null for regular chats) so a LOGINLIST miss costs one CHATINFO, not one per
+  // pulse. The pending promise is stored so overlapping pulses share one lookup.
+  private typingLinkIds = new Map<string, Promise<Long | null>>()
 
   constructor(private readonly options: KakaoTalkClientOptions = {}) {}
 
@@ -978,6 +989,7 @@ export class KakaoTalkClient {
     if (credentials) {
       if (!credentials.oauthToken) throw new KakaoTalkError('OAuth token is required', 'missing_token')
       if (!credentials.userId) throw new KakaoTalkError('User ID is required', 'missing_user_id')
+      this.storedAccount = null
       this.oauthToken = credentials.oauthToken
       this.userId = credentials.userId
       this.deviceUuid = credentials.deviceUuid ?? `agent-messenger-${credentials.userId}`
@@ -986,12 +998,25 @@ export class KakaoTalkClient {
     }
     const { ensureKakaoAuth } = await import('./ensure-auth')
     const account = await ensureKakaoAuth(accountId)
-    return this.login({
+    await this.login({
       oauthToken: account.oauth_token,
       userId: account.user_id,
       deviceUuid: account.device_uuid,
       deviceType: account.device_type,
     })
+    this.storedAccount = { account_id: account.account_id, auth_method: account.auth_method }
+    return this
+  }
+
+  // Names the stored account in the -950 recovery command so `--account` callers refresh the
+  // account that failed rather than the current one. Direct-credential SDK logins get no CLI hint.
+  private invalidAccessTokenMessage(message: string): string {
+    const account = this.storedAccount
+    if (!account) return message
+    if (account.auth_method === 'extract') {
+      return `${message}. Account "${account.account_id}" uses an extracted desktop credential, which cannot be refreshed; run "agent-kakaotalk auth login" to re-authenticate.`
+    }
+    return `${message}. Run "agent-kakaotalk auth refresh --account ${account.account_id}" to renew it, or "agent-kakaotalk auth login" if refresh fails.`
   }
 
   getCredentials(): { oauthToken: string; userId: string; deviceUuid: string; deviceType: KakaoDeviceType } {
@@ -1140,10 +1165,15 @@ export class KakaoTalkClient {
     } catch (error) {
       session.close()
       const code = isLoginResponseError(error) ? error.code : 'login_failed'
-      throw new KakaoTalkError(error instanceof Error ? error.message : String(error), code, {
-        cause: error,
-        serverStatus: isLoginResponseError(error) ? error.serverStatus : undefined,
-      })
+      const message = error instanceof Error ? error.message : String(error)
+      throw new KakaoTalkError(
+        code === 'invalid_access_token' ? this.invalidAccessTokenMessage(message) : message,
+        code,
+        {
+          cause: error,
+          serverStatus: isLoginResponseError(error) ? error.serverStatus : undefined,
+        },
+      )
     }
   }
 
@@ -1770,10 +1800,26 @@ export class KakaoTalkClient {
 
   async sendTyping(chatId: string, opts?: { linkId?: string }): Promise<KakaoTypingResult> {
     const parsedChatId = parseChatId(chatId)
-    const parsedLinkId = opts?.linkId !== undefined ? parseLinkId(opts.linkId) : undefined
+    const explicitLinkId = opts?.linkId !== undefined ? parseLinkId(opts.linkId) : undefined
 
-    return this.executeWithReconnect(async ({ session }) => {
+    return this.executeWithReconnect(async ({ session, loginResult }) => {
       try {
+        // Open chats reject ACTION without the room's link id, which KakaoChat does
+        // not expose, so resolve it here unless the caller supplied one.
+        let parsedLinkId = explicitLinkId
+        if (parsedLinkId === undefined) {
+          try {
+            parsedLinkId = (await this.resolveTypingLinkId(session, loginResult, parsedChatId)) ?? undefined
+          } catch (error) {
+            // Rooms first seen in live pushes can be missing from LOGINLIST. If
+            // CHATINFO fails for one while the session survives, still send the
+            // pulse without a link id, which is all a regular chat needs. A lost
+            // session or a known open chat keeps the error (and the reconnect path).
+            const normalizedChatId = longToString(parsedChatId)
+            const known = (loginResult.chatDatas ?? []).some((chat) => longToString(chat.c) === normalizedChatId)
+            if (this.state?.session !== session || known) throw error
+          }
+        }
         const response = await session.sendTyping(parsedChatId, parsedLinkId)
         // Throw on transport-level failure (incl. synthetic { statusCode: -1 }
         // from LocoConnection.handleClose) so executeWithReconnect retries on
@@ -2170,6 +2216,7 @@ export class KakaoTalkClient {
         const idx = raw.findIndex((c) => longToString(c.c) === normalizedChatId)
         if (idx !== -1) raw.splice(idx, 1)
         this.nameCache.forget(normalizedChatId)
+        this.typingLinkIds.delete(normalizedChatId)
         return {
           success: true,
           status_code: 0,
@@ -2273,27 +2320,110 @@ export class KakaoTalkClient {
     })
   }
 
+  /**
+   * Add a KakaoTalk Channel (pf.kakao.com/_xxxx) and return its 1:1 chat room (PlusChat).
+   *
+   * A channel room is not created with LOCO `CREATE`: the server rejects it (-405) for a
+   * channel the account has not added, and for an added channel it creates a separate
+   * DirectChat the channel never reads. Adding the channel (`friends/add`) makes the server
+   * create the PlusChat and return its id as `friend.directChatId`; adding an already-added
+   * channel returns the same room. Adding a channel subscribes the account to its messages,
+   * as it does in the app.
+   *
+   * `channel` is the `_xxxx` id from the channel URL or the channel's numeric user ID. It is
+   * always resolved through the public channel profile first, so a regular user's ID is
+   * rejected instead of being added as a friend.
+   */
+  async openChannelChat(channel: string): Promise<KakaoChannelChat> {
+    this.ensureAuth()
+    if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
+    if (!/^(_[A-Za-z0-9]+|\d+)$/.test(channel)) {
+      throw new KakaoTalkError(
+        `Invalid channel: ${channel}. Pass the _xxxx id from a pf.kakao.com/_xxxx URL or the channel's numeric user ID.`,
+        'invalid_channel',
+      )
+    }
+    try {
+      const profileRes = await fetch(`${CHANNEL_PROFILE_URL}/${channel}`)
+      if (!profileRes.ok && profileRes.status !== 404) {
+        throw new KakaoTalkError(
+          `Looking up channel ${channel} failed: HTTP ${profileRes.status}`,
+          'channel_lookup_failed',
+        )
+      }
+      const profileBody = profileRes.ok
+        ? (parseJsonPreservingIntegers(await profileRes.text()) as {
+            cards?: Array<{ key?: string; profile?: { id?: unknown; name?: unknown } }>
+          })
+        : null
+      const profile = profileBody?.cards?.find((card) => card.key === 'profile')?.profile
+      if (profile?.id === undefined || profile.id === null) {
+        throw new KakaoTalkError(`KakaoTalk Channel ${channel} not found`, 'channel_not_found')
+      }
+      const channelUserId = exactInteger(profile.id).digits
+
+      // close() may have been called while the profile lookup was pending; adding subscribes the account.
+      if (this.closed) throw new KakaoTalkError('Client is closed', 'client_closed')
+      await runPreSendHook({
+        version: 1,
+        platform: 'kakaotalk',
+        account: this.userId ?? undefined,
+        action: 'join',
+        target: { id: channelUserId, kind: 'channel' },
+      })
+      const { baseUrl, headers } = this.talkApiRequest()
+      const addRes = await fetch(`${baseUrl}/friends/add/${channelUserId}.json?pa=`, { headers })
+      if (!addRes.ok) {
+        throw new KakaoTalkError(`Adding channel ${channel} failed: HTTP ${addRes.status}`, 'add_channel_failed')
+      }
+      const added = parseJsonPreservingIntegers(await addRes.text()) as {
+        status?: number
+        friend?: { directChatId?: unknown; nickName?: unknown }
+      }
+      if (added.status !== 0) {
+        throw new KakaoTalkError(`Adding channel ${channel} failed: status ${added.status}`, 'add_channel_failed', {
+          serverStatus: added.status,
+        })
+      }
+      const directChatId = added.friend?.directChatId
+      if (directChatId === undefined || directChatId === null || String(directChatId) === '0') {
+        throw new KakaoTalkError(`Channel ${channel} has no 1:1 chat room`, 'channel_chat_missing')
+      }
+      const name = added.friend?.nickName ?? profile.name
+      return {
+        chat_id: exactInteger(directChatId).digits,
+        channel_user_id: channelUserId,
+        channel_name: typeof name === 'string' && name ? name : null,
+      }
+    } catch (error) {
+      throw wrapError(error, 'open_channel_chat_failed')
+    }
+  }
+
+  private talkApiRequest(): { baseUrl: string; headers: Record<string, string> } {
+    const deviceConfig = getLocoDeviceConfig(this.deviceType)
+    const isPC = deviceConfig.os !== 'android'
+    return {
+      baseUrl: `https://katalk.kakao.com/${isPC ? 'mac' : 'android'}`,
+      headers: {
+        Authorization: `${this.oauthToken}-${this.deviceUuid}`,
+        A: `${deviceConfig.os}/${deviceConfig.appVersion}/${LANG}`,
+        'User-Agent': isPC
+          ? `KT/${deviceConfig.appVersion} Md/${PC_OS_NAME} ${LANG}`
+          : `KT/${deviceConfig.appVersion} An/13 ${LANG}`,
+        Accept: '*/*',
+        'Accept-Language': LANG,
+      },
+    }
+  }
+
   async getProfile(): Promise<KakaoProfile> {
     this.ensureAuth()
     try {
-      const deviceConfig = getLocoDeviceConfig(this.deviceType)
-      const isPC = deviceConfig.os !== 'android'
-      const apiPrefix = isPC ? 'mac' : 'android'
-      const userAgent = isPC
-        ? `KT/${deviceConfig.appVersion} Md/${PC_OS_NAME} ${LANG}`
-        : `KT/${deviceConfig.appVersion} An/13 ${LANG}`
-
-      const headers = {
-        Authorization: `${this.oauthToken}-${this.deviceUuid}`,
-        A: `${deviceConfig.os}/${deviceConfig.appVersion}/${LANG}`,
-        'User-Agent': userAgent,
-        Accept: '*/*',
-        'Accept-Language': LANG,
-      }
-
+      const { baseUrl, headers } = this.talkApiRequest()
       const [profileRes, settingsRes] = await Promise.all([
-        fetch(`https://katalk.kakao.com/${apiPrefix}/profile3/me.json`, { headers }),
-        fetch(`https://katalk.kakao.com/${apiPrefix}/account/more_settings.json?since=0&lang=ko`, { headers }),
+        fetch(`${baseUrl}/profile3/me.json`, { headers }),
+        fetch(`${baseUrl}/account/more_settings.json?since=0&lang=ko`, { headers }),
       ])
 
       if (!profileRes.ok) {
@@ -2346,6 +2476,25 @@ export class KakaoTalkClient {
     this.pushHandlers.clear()
     this.sessionEventHandlers.clear()
     this.nameCache.clear()
+    this.typingLinkIds.clear()
+  }
+
+  private resolveTypingLinkId(
+    session: LocoSession,
+    loginResult: LoginListResponse,
+    parsedChatId: Long,
+  ): Promise<Long | null> {
+    const chatId = longToString(parsedChatId)
+    const cached = this.typingLinkIds.get(chatId)
+    if (cached) return cached
+    const lookup = resolveOpenLinkId(session, loginResult, chatId)
+    this.typingLinkIds.set(chatId, lookup)
+    // Evict a failed lookup so the next pulse retries, unless LEAVE or close
+    // already dropped this entry and a newer lookup replaced it.
+    lookup.catch(() => {
+      if (this.typingLinkIds.get(chatId) === lookup) this.typingLinkIds.delete(chatId)
+    })
+    return lookup
   }
 
   lookupAuthorName(chatId: string, authorId: number): string | null {

@@ -1,4 +1,4 @@
-import { exactInteger } from './protocol/exact-json.js';
+import { exactInteger } from '../../shared/utils/exact-json.js';
 // Counts a display name the way KakaoTalk's `len` field does for the names we
 // have verified (BMP-only, e.g. Hangul/Latin): one unit per code point. For BMP
 // text this is identical to UTF-16 length. The unit for names with characters

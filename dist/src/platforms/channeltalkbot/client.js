@@ -1,3 +1,4 @@
+import { collectPayloadText, runPreSendHook } from '../../shared/pre-send-hook.js';
 import { ChannelBotCredentialManager } from './credential-manager.js';
 import { wrapTextInBlocks } from './message-utils.js';
 import { ChannelBotError as ChannelBotErrorClass } from './types.js';
@@ -6,6 +7,7 @@ const MAX_RETRIES = 3;
 const BASE_BACKOFF_MS = 100;
 export class ChannelBotClient {
     accessKey = null;
+    accountId;
     accessSecret = null;
     rateLimitRemaining = null;
     rateLimitResetAt = 0;
@@ -17,15 +19,21 @@ export class ChannelBotClient {
             if (!credentials.accessSecret) {
                 throw new ChannelBotErrorClass('Access secret is required', 'missing_access_secret');
             }
+            // Replace keys and their workspace together, only after the new credentials validate.
             this.accessKey = credentials.accessKey;
             this.accessSecret = credentials.accessSecret;
+            this.accountId = credentials.workspaceId;
             return this;
         }
         const creds = await new ChannelBotCredentialManager().getCredentials();
         if (!creds) {
             throw new ChannelBotErrorClass('No Channel Talk Bot credentials found. Set access key and secret via "agent-channeltalkbot auth set".', 'no_credentials');
         }
-        return this.login({ accessKey: creds.access_key, accessSecret: creds.access_secret });
+        return this.login({
+            accessKey: creds.access_key,
+            accessSecret: creds.access_secret,
+            workspaceId: creds.workspace_id,
+        });
     }
     ensureAuth() {
         if (this.accessKey === null || this.accessSecret === null) {
@@ -46,12 +54,35 @@ export class ChannelBotClient {
         return this.request('GET', this.buildPath(`/user-chats/${chatId}/messages`, params), undefined, 'messages');
     }
     async sendUserChatMessage(chatId, blocks, botName) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalkbot',
+            account: this.accountId,
+            action: 'send',
+            target: { id: chatId },
+            text: collectPayloadText(blocks).join('\n'),
+            richContent: { blocks },
+        });
         return this.request('POST', this.buildPath(`/user-chats/${chatId}/messages`, botName ? { botName } : undefined), { blocks }, 'message');
     }
     async closeUserChat(chatId, botName) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalkbot',
+            account: this.accountId,
+            action: 'close',
+            target: { id: chatId },
+        });
         return this.request('PATCH', this.buildPath(`/user-chats/${chatId}/close`, { botName }), undefined, 'userChat');
     }
     async deleteUserChat(chatId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalkbot',
+            account: this.accountId,
+            action: 'delete',
+            target: { id: chatId },
+        });
         return this.request('DELETE', `/user-chats/${chatId}`);
     }
     async getUserChatFileUrl(chatId, key) {
@@ -70,6 +101,15 @@ export class ChannelBotClient {
         return this.request('GET', this.buildPath(`/groups/${groupId}/messages`, params), undefined, 'messages');
     }
     async sendGroupMessage(groupId, blocks, botName) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalkbot',
+            account: this.accountId,
+            action: 'send',
+            target: { id: groupId },
+            text: collectPayloadText(blocks).join('\n'),
+            richContent: { blocks },
+        });
         return this.request('POST', this.buildPath(`/groups/${groupId}/messages`, botName ? { botName } : undefined), { blocks }, 'message');
     }
     async getGroupFileUrl(groupId, key) {
@@ -91,12 +131,27 @@ export class ChannelBotClient {
         return this.request('GET', this.buildPath('/bots', params), undefined, 'bots');
     }
     async createBot(name, options) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalkbot',
+            account: this.accountId,
+            action: 'create',
+            target: { id: name },
+            text: name,
+        });
         return this.request('POST', '/bots', {
             name,
             ...options,
         }, 'bot');
     }
     async deleteBot(botId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalkbot',
+            account: this.accountId,
+            action: 'delete',
+            target: { id: botId },
+        });
         return this.request('DELETE', `/bots/${botId}`);
     }
     async listUsers(params) {

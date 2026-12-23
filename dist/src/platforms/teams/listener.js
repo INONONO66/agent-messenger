@@ -160,7 +160,10 @@ export class TeamsListener {
             return;
         try {
             const decoded = decodeMessageBody(request.headers ?? {}, request.body);
-            if (decoded.resourceType === 'NewMessage' && decoded.resource) {
+            if (decoded.resourceType === 'NewMessage' && decoded.resource?.messagetype === 'Control/Typing') {
+                this.emitTyping(decoded.resource);
+            }
+            else if (decoded.resourceType === 'NewMessage' && decoded.resource) {
                 void this.emitMessage(decoded.resource).catch((error) => {
                     this.emitter.emit('error', error instanceof Error ? error : new Error(String(error)));
                 });
@@ -170,6 +173,19 @@ export class TeamsListener {
         catch (error) {
             this.emitter.emit('error', error instanceof Error ? error : new Error(String(error)));
         }
+    }
+    // Teams pushes typing for the signed-in user too; consumers filter their own id if needed.
+    emitTyping(resource) {
+        const chatId = extractChatId(resource.conversationLink ?? resource.resourceLink);
+        if (!chatId)
+            return;
+        const authorId = extractUserId(resource.from) ?? 'unknown';
+        const event = {
+            chatId,
+            author: { id: authorId, displayName: resource.imdisplayname || authorId },
+            timestamp: new Date().toISOString(),
+        };
+        this.emitter.emit('typing', event);
     }
     async emitMessage(resource) {
         if (!resource.messagetype || !TEXT_MESSAGE_TYPES.has(resource.messagetype))

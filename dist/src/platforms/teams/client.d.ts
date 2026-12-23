@@ -11,6 +11,7 @@ export declare class TeamsClient {
     private buckets;
     private globalRateLimitUntil;
     constructor(credManager?: TeamsCredentialManager);
+    private runHook;
     login(credentials?: {
         token: string;
         tokenExpiresAt?: string;
@@ -49,7 +50,10 @@ export declare class TeamsClient {
         includeSystem?: boolean;
     }): Promise<TeamsMessage[]>;
     getChatMessage(chatId: string, messageId: string): Promise<TeamsMessage>;
-    sendChatMessage(chatId: string, content: string, format?: TeamsMessageFormat): Promise<TeamsMessage>;
+    sendChatMessage(chatId: string, content: string, format?: TeamsMessageFormat, options?: {
+        replyTo?: string;
+    }): Promise<TeamsMessage>;
+    sendChatTyping(chatId: string): Promise<void>;
     editChatMessage(chatId: string, messageId: string, content: string, format?: TeamsMessageFormat): Promise<TeamsMessage>;
     private withCsaFallback;
     private graph;

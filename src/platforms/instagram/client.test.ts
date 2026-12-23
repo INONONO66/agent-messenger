@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { InstagramClient, parseOneClickLoginLink } from '@/platforms/instagram/client'
@@ -751,6 +751,67 @@ describe('InstagramClient', () => {
       expect(body['text']).toBe('Hey there')
       expect(body['action']).toBe('send_item')
       expect(body['client_context']).toBeTruthy()
+    })
+  })
+
+  describe('security challenge', () => {
+    const path = '/challenge/42/nonce/'
+
+    it('asks for a code by email and returns where it went', async () => {
+      fetchResponses.push(jsonResponse({ status: 'ok', step_name: 'select_verify_method' }))
+      fetchResponses.push(jsonResponse({ status: 'ok', step_name: 'verify_email', contact_point: 'o***@example.org' }))
+
+      const sent = await (await loadedClient()).challengeSendCode(path)
+
+      expect(sent).toEqual({ contactPoint: 'o***@example.org', stepName: 'verify_email' })
+      expect(fetchCalls.map((call) => call.init?.method)).toEqual(['GET', 'POST'])
+      expect(fetchCalls[1].url).toEndWith(path)
+      expect(urlParamsBody(1).choice).toBe('1')
+    })
+
+    it('logs in when the cleared challenge names the account', async () => {
+      fetchResponses.push(jsonResponse({ status: 'ok', logged_in_user: { pk: 42 } }))
+      const client = await loadedClient()
+      client.setSessionPath('')
+
+      expect(await client.challengeSubmitCode(path, '123456')).toEqual({ userId: '42' })
+      expect(urlParamsBody(0).security_code).toBe('123456')
+    })
+
+    it('returns no user when the cleared challenge names none, so the caller logs in again', async () => {
+      fetchResponses.push(jsonResponse({ status: 'ok', action: 'close' }))
+      const client = await loadedClient()
+      client.setSessionPath('')
+      client.getSessionState().user_id = undefined
+
+      expect(await client.challengeSubmitCode(path, '123456')).toEqual({ userId: '' })
+    })
+
+    it('refuses a wrong code with a typed error', async () => {
+      fetchResponses.push(jsonResponse({ status: 'fail', message: 'Wrong code' }, 400))
+
+      await expect((await loadedClient()).challengeSubmitCode(path, '000000')).rejects.toMatchObject({
+        code: 'challenge_verify_failed',
+      })
+    })
+  })
+
+  describe('setSessionPath', () => {
+    it('stops writing the session once the path is cleared', async () => {
+      const directory = join(testDir, 'restored')
+      const restored = join(directory, 'session.json')
+      mkdirSync(directory)
+      writeFileSync(restored, JSON.stringify(SESSION))
+      const client = new InstagramClient()
+      await client.loadSession(restored)
+      rmSync(directory, { recursive: true })
+      client.setSessionPath('')
+
+      fetchResponses.push(jsonResponse({ status: 'ok', logged_in_user: { pk: 42 } }))
+      await client.challengeSubmitCode('/challenge/42/nonce/', '123456')
+
+      expect(existsSync(directory)).toBe(false)
+      expect(client.getUserId()).toBe('42')
     })
   })
 

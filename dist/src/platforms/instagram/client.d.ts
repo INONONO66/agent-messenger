@@ -15,6 +15,7 @@ export declare class InstagramClient {
     private cookies;
     private countryCode;
     constructor(credentialManager?: InstagramCredentialManager);
+    private runHook;
     setCountryCode(code: string): void;
     login(credentials?: {
         username: string;

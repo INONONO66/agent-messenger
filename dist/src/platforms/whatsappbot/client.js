@@ -1,3 +1,4 @@
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import { WhatsAppBotError } from './types.js';
 const BASE_URL = 'https://graph.facebook.com/v23.0';
 const MAX_RETRIES = 3;
@@ -36,6 +37,14 @@ export class WhatsAppBotClient {
         return this.request('GET', `/${this.phoneNumberId}?fields=verified_name`);
     }
     async sendTextMessage(to, text, previewUrl) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsappbot',
+            action: 'send',
+            target: { id: to },
+            account: this.phoneNumberId ?? undefined,
+            text,
+        });
         return this.request('POST', `/${this.phoneNumberId}/messages`, {
             messaging_product: 'whatsapp',
             to,
@@ -44,6 +53,14 @@ export class WhatsAppBotClient {
         });
     }
     async sendTemplateMessage(to, templateName, languageCode, components) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsappbot',
+            action: 'send',
+            target: { id: to },
+            account: this.phoneNumberId ?? undefined,
+            text: JSON.stringify({ name: templateName, language: languageCode, components }),
+        });
         return this.request('POST', `/${this.phoneNumberId}/messages`, {
             messaging_product: 'whatsapp',
             to,
@@ -52,6 +69,13 @@ export class WhatsAppBotClient {
         });
     }
     async sendReaction(to, messageId, emoji) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsappbot',
+            action: 'react',
+            target: { id: to },
+            account: this.phoneNumberId ?? undefined,
+        });
         return this.request('POST', `/${this.phoneNumberId}/messages`, {
             messaging_product: 'whatsapp',
             to,
@@ -60,6 +84,14 @@ export class WhatsAppBotClient {
         });
     }
     async sendImageMessage(to, imageUrl, caption) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsappbot',
+            action: 'send',
+            target: { id: to },
+            account: this.phoneNumberId ?? undefined,
+            text: caption,
+        });
         return this.request('POST', `/${this.phoneNumberId}/messages`, {
             messaging_product: 'whatsapp',
             to,
@@ -68,6 +100,14 @@ export class WhatsAppBotClient {
         });
     }
     async sendDocumentMessage(to, documentUrl, filename, caption) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'whatsappbot',
+            action: 'send',
+            target: { id: to },
+            account: this.phoneNumberId ?? undefined,
+            text: caption,
+        });
         return this.request('POST', `/${this.phoneNumberId}/messages`, {
             messaging_product: 'whatsapp',
             to,

@@ -1,4 +1,4 @@
-import * as jose from 'node-jose';
+import type * as Jose from 'node-jose';
 export interface WebexKeyProvider {
     fetchKey(keyUri: string): Promise<string | null>;
     close?(): Promise<void>;
@@ -22,7 +22,7 @@ export declare class WebexEncryptionService {
     constructor(serializedKeys: Map<string, string>);
     setKeyProvider(provider: WebexKeyProvider): void;
     close(): Promise<void>;
-    getKey(keyUri: string): Promise<jose.JWK.Key | null>;
+    getKey(keyUri: string): Promise<Jose.JWK.Key | null>;
     encryptText(keyUri: string, plaintext: string): Promise<string | null>;
     decryptText(keyUri: string, ciphertext: string): Promise<string | null>;
     encryptBinary(plaintext: Uint8Array): WebexEncryptedBinary;

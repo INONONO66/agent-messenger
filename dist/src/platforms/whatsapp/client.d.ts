@@ -1,10 +1,9 @@
-import { type WAMessage, type WASocket } from '@whiskeysockets/baileys';
+import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import { type WhatsAppChatSummary, type WhatsAppMessageSummary } from './types.js';
 export declare function summarizeMessage(msg: WAMessage): WhatsAppMessageSummary;
 export declare class WhatsAppClient {
     private sock;
     private authDir;
-    private logger;
     private chats;
     private messages;
     private contacts;
@@ -13,7 +12,6 @@ export declare class WhatsAppClient {
     private authCompleteResolve;
     private authCompleteReject;
     private storePath;
-    constructor();
     login(credentials?: {
         authDir: string;
     }): Promise<this>;

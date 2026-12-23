@@ -8,7 +8,7 @@ export declare const TYPING_ACTION_METHOD = "ACTION";
 export declare function buildTypingActionBody(chatId: Long, linkId?: Long): Record<string, unknown>;
 export declare function sendTypingPacket(connection: {
     sendPacket: (method: string, body: Record<string, unknown>) => Promise<LocoPacket>;
-}, chatId: Long, linkId?: Long): Promise<LocoPacket>;
+}, chatId: Long, linkId?: Long, account?: string): Promise<LocoPacket>;
 export declare function buildKickMemberBody(chatId: Long, linkId: Long, userId: Long): Record<string, unknown>;
 export declare function buildKickListSyncBody(linkId: Long): Record<string, unknown>;
 export declare function buildKickListDeleteBody(linkId: Long, chatId: Long, userId: Long): Record<string, unknown>;
@@ -29,6 +29,7 @@ export declare class LocoSession {
     private pushHandler;
     private closeHandler;
     private deviceType;
+    private accountId;
     login(oauthToken: string, userId: string, deviceUuid: string, syncState?: SyncState, deviceType?: KakaoDeviceType): Promise<LoginListResponse>;
     private bookAndCheckin;
     private sendWrite;

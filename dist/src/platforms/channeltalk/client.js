@@ -1,3 +1,4 @@
+import { collectPayloadText, runPreSendHook } from '../../shared/pre-send-hook.js';
 import { ChannelCredentialManager } from './credential-manager.js';
 import { ChannelError } from './types.js';
 const BASE_URL = 'https://desk-api.channel.io';
@@ -70,6 +71,15 @@ export class ChannelClient {
         return this.request('GET', this.buildPath(`/desk/channels/${channelId}/groups/${groupId}/messages`, params), undefined, 'messages');
     }
     async sendGroupMessage(channelId, groupId, blocks, requestId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalk',
+            action: 'send',
+            target: { id: groupId },
+            account: channelId,
+            text: collectPayloadText(blocks).join('\n'),
+            richContent: { blocks },
+        });
         return this.request('POST', `/desk/channels/${channelId}/groups/${groupId}/messages`, { blocks, requestId: requestId ?? crypto.randomUUID() }, 'message');
     }
     async listDirectChats(channelId, params) {
@@ -79,6 +89,15 @@ export class ChannelClient {
         return this.request('GET', this.buildPath(`/desk/channels/${channelId}/direct-chats/${chatId}/messages`, params), undefined, 'messages');
     }
     async sendDirectChatMessage(channelId, chatId, blocks, requestId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalk',
+            action: 'send',
+            target: { id: chatId },
+            account: channelId,
+            text: collectPayloadText(blocks).join('\n'),
+            richContent: { blocks },
+        });
         return this.request('POST', `/desk/channels/${channelId}/direct-chats/${chatId}/messages`, { blocks, requestId: requestId ?? crypto.randomUUID() }, 'message');
     }
     async listUserChats(channelId, params) {
@@ -91,6 +110,15 @@ export class ChannelClient {
         return this.request('GET', this.buildPath(`/desk/channels/${channelId}/user-chats/${chatId}/messages`, params), undefined, 'messages');
     }
     async sendUserChatMessage(channelId, chatId, blocks, requestId) {
+        await runPreSendHook({
+            version: 1,
+            platform: 'channeltalk',
+            action: 'send',
+            target: { id: chatId },
+            account: channelId,
+            text: collectPayloadText(blocks).join('\n'),
+            richContent: { blocks },
+        });
         return this.request('POST', `/desk/channels/${channelId}/user-chats/${chatId}/messages`, { blocks, requestId: requestId ?? crypto.randomUUID() }, 'message');
     }
     async listBots(channelId, params) {

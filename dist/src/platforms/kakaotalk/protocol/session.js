@@ -1,8 +1,9 @@
 import { Binary, Long } from 'bson';
+import { runPreSendHook } from '../../../shared/pre-send-hook.js';
+import { exactInteger, stringifyWithExactIntegers } from '../../../shared/utils/exact-json.js';
 import { KAKAO_MESSAGE_TYPE, } from '../types.js';
 import { BOOKING_HOST, BOOKING_PORT, CHECKIN_HOST, CHECKIN_PORT, COUNTRY_ISO, DTYPE, LANG, MCCMNC, MESSAGING_TLS_PORT, MESSAGING_TLS_OPTIONS, PING_INTERVAL_MS, PROTOCOL_VERSION, getLocoDeviceConfig, } from './config.js';
 import { LocoConnection } from './connection.js';
-import { exactInteger, stringifyWithExactIntegers } from './exact-json.js';
 import { validateLoginListResponse } from './login-response.js';
 import { createMessageIdGenerator } from './message-id.js';
 // Mention user ids are 64-bit too (open-chat profile ids exceed 2^53), so they
@@ -60,7 +61,14 @@ export function buildTypingActionBody(chatId, linkId) {
 // which side-steps the `mock.module('./session', …)` set up by `client.test.ts`.
 // `LocoSession.sendTyping` is a 2-line delegation to this helper, so any test
 // that pins this function's behaviour also pins the class method's contract.
-export async function sendTypingPacket(connection, chatId, linkId) {
+export async function sendTypingPacket(connection, chatId, linkId, account) {
+    await runPreSendHook({
+        version: 1,
+        platform: 'kakaotalk',
+        account,
+        action: 'typing',
+        target: { id: chatId.toString() },
+    });
     return connection.sendPacket(TYPING_ACTION_METHOD, buildTypingActionBody(chatId, linkId));
 }
 // Open chat moderation bodies. Wire key names follow node-kakao's open channel
@@ -162,7 +170,9 @@ export class LocoSession {
     pushHandler = null;
     closeHandler = null;
     deviceType = 'tablet';
+    accountId;
     async login(oauthToken, userId, deviceUuid, syncState, deviceType) {
+        this.accountId = userId;
         this.deviceType = deviceType ?? 'tablet';
         this.nextMessageId ??= createMessageIdGenerator(deviceUuid);
         const deviceConfig = getLocoDeviceConfig(this.deviceType);
@@ -249,6 +259,14 @@ export class LocoSession {
     async sendMessage(chatId, text, mentions, options) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'send',
+            target: { id: chatId.toString() },
+            text,
+        });
         return this.sendWrite(buildTextWriteBody(chatId, text, mentions), options);
     }
     // Quoted reply — a WRITE with message_type 26 (REPLY) whose `extra` JSON
@@ -257,6 +275,14 @@ export class LocoSession {
     async sendReply(chatId, text, extra, options) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'reply',
+            target: { id: chatId.toString(), threadId: extra.src_logId },
+            text,
+        });
         return this.sendWrite(buildReplyWriteBody(chatId, text, extra), options);
     }
     // Sends a WRITE with non-text message_type plus the JSON-stringified `extra`
@@ -265,6 +291,14 @@ export class LocoSession {
     async sendAttachment(chatId, type, extra, caption = '', options) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'send',
+            target: { id: chatId.toString() },
+            text: caption,
+        });
         return this.sendWrite({
             chatId,
             msg: caption,
@@ -287,6 +321,13 @@ export class LocoSession {
         };
         if (extension.length > 0)
             body.e = extension;
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'upload',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('SHIP', body);
     }
     // MSHIP — multi-file equivalent of SHIP. Per-file fields become parallel
@@ -295,6 +336,13 @@ export class LocoSession {
     async shipMultiMedia(chatId, type, sizes, checksums, extensions) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'upload',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('MSHIP', {
             c: chatId,
             t: type,
@@ -309,6 +357,14 @@ export class LocoSession {
     async forwardChat(chatId, type, extra, caption = '') {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'forward',
+            target: { id: chatId.toString() },
+            text: caption,
+        });
         return this.connection.sendPacket('FORWARD', {
             chatId,
             msg: caption,
@@ -341,6 +397,13 @@ export class LocoSession {
     async getChatInfo(chatId) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'markRead',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('CHATONROOM', { chatId });
     }
     /**
@@ -405,6 +468,13 @@ export class LocoSession {
     async leaveChat(chatId) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'leave',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('LEAVE', { chatId });
     }
     /**
@@ -416,6 +486,13 @@ export class LocoSession {
     async kickMember(chatId, linkId, userId) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'kick',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('KICKMEM', buildKickMemberBody(chatId, linkId, userId));
     }
     /**
@@ -434,6 +511,13 @@ export class LocoSession {
     async deleteKickListItem(linkId, chatId, userId) {
         if (!this.connection)
             throw new Error('Not connected');
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'unkick',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('KLDELITEM', buildKickListDeleteBody(linkId, chatId, userId));
     }
     async markRead(chatId, watermark, linkId) {
@@ -443,6 +527,13 @@ export class LocoSession {
         if (linkId !== undefined) {
             body.li = linkId;
         }
+        await runPreSendHook({
+            version: 1,
+            platform: 'kakaotalk',
+            account: this.accountId,
+            action: 'markRead',
+            target: { id: chatId.toString() },
+        });
         return this.connection.sendPacket('NOTIREAD', body);
     }
     /**
@@ -464,7 +555,7 @@ export class LocoSession {
     async sendTyping(chatId, linkId) {
         if (!this.connection)
             throw new Error('Not connected');
-        return sendTypingPacket(this.connection, chatId, linkId);
+        return sendTypingPacket(this.connection, chatId, linkId, this.accountId);
     }
     onPush(handler) {
         this.pushHandler = handler;

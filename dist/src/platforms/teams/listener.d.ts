@@ -29,6 +29,7 @@ export declare class TeamsListener {
     private onConnected;
     private register;
     private handleRequestFrame;
+    private emitTyping;
     private emitMessage;
     private classifyConversation;
     private refreshChannelMap;

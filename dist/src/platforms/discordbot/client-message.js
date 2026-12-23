@@ -1,4 +1,6 @@
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { collectPayloadText, runPreSendHook } from '../../shared/pre-send-hook.js';
 import { DiscordBotError } from './types.js';
 const MESSAGE_PAGE_LIMIT = 100;
 export const FILE_LOOKUP_MAX_PAGES = 10;
@@ -29,6 +31,20 @@ export async function createMessage(request, requestFormData, channelId, options
         payload.message_reference = { message_id: options.reply_to, fail_if_not_exists: false };
     if (options.components !== undefined)
         payload.components = options.components;
+    // Only paths on disk are reported: in-memory bytes have none.
+    const paths = files.flatMap((file) => (file.path === undefined ? [] : [resolve(file.path)]));
+    await runPreSendHook({
+        version: 1,
+        platform: 'discordbot',
+        action: files.length > 0 ? 'upload' : options.reply_to ? 'reply' : 'send',
+        target: { id: target, threadId: options.thread_id ?? options.reply_to },
+        // Components are published alongside the content, so the policy sees their labels too.
+        text: options.components
+            ? [options.content, ...collectPayloadText(options.components)].filter(Boolean).join('\n')
+            : options.content,
+        ...(options.components ? { richContent: { components: options.components } } : {}),
+        files: paths.length > 0 ? paths : undefined,
+    });
     if (files.length === 0)
         return request('POST', `/channels/${target}/messages`, payload);
     const formData = new FormData();

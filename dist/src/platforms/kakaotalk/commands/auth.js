@@ -4,8 +4,10 @@ import { handleError } from '../../../shared/utils/error-handler.js';
 import { hasTTY, isInteractive } from '../../../shared/utils/interactive.js';
 import { formatOutput } from '../../../shared/utils/output.js';
 import { info, error, debug } from '../../../shared/utils/stderr.js';
+import { WriteCommittedError } from '../atomic-file.js';
 import { loginFlow } from '../auth/kakao-login.js';
-import { CredentialManager } from '../credential-manager.js';
+import { KakaoOAuthRefreshError, refreshKakaoOAuthToken } from '../auth/oauth-refresh.js';
+import { CREDENTIALS_LOCK_TIMEOUT, CredentialManager } from '../credential-manager.js';
 import { KakaoTokenExtractor } from '../token-extractor.js';
 import { KAKAO_NEXT_ACTIONS } from '../types.js';
 async function promptPasswordGUI(email) {
@@ -426,6 +428,122 @@ async function statusAction(options) {
         handleError(error);
     }
 }
+// A JSON parse error can quote credential-file content, so report only the error kind to keep tokens out.
+// The lock-timeout message holds only the lock path and its recovery step, so it is kept.
+function localErrorReason(err) {
+    if (err instanceof SyntaxError)
+        return 'invalid JSON';
+    const code = err?.code;
+    if (code === CREDENTIALS_LOCK_TIMEOUT)
+        return err.message;
+    return code ?? 'unexpected error';
+}
+// Sets the exit code instead of calling process.exit so a piped stdout drains the JSON first.
+function reportFailure(payload, pretty) {
+    console.log(formatOutput(payload, pretty));
+    process.exitCode = 1;
+}
+async function refreshAction(options) {
+    try {
+        const credManager = new CredentialManager();
+        let account;
+        try {
+            account = await credManager.getAccount(options.account);
+        }
+        catch (err) {
+            reportFailure({
+                error: `Could not read the stored KakaoTalk credentials (${localErrorReason(err)}). The file holds every stored account, so back it up before fixing or removing it, then run "agent-kakaotalk auth login".`,
+                code: 'credentials_unreadable',
+            }, options.pretty);
+            return;
+        }
+        if (!account) {
+            reportFailure({
+                error: options.account
+                    ? `Account "${options.account}" not found. Run "agent-kakaotalk auth list" to see available accounts.`
+                    : 'No account configured. Run "agent-kakaotalk auth login" first.',
+                code: 'account_not_found',
+            }, options.pretty);
+            return;
+        }
+        // The refresh endpoint belongs to the Android sub-device login that `auth login`
+        // performs for both the tablet and pc slots. Tokens extracted from a desktop app
+        // were issued to a different client and must not be sent there.
+        if (account.auth_method === 'extract') {
+            reportFailure({
+                error: `Account "${account.account_id}" uses an extracted desktop credential, which cannot be refreshed. Run "agent-kakaotalk auth login" to re-authenticate.`,
+                code: 'refresh_unsupported_auth_method',
+            }, options.pretty);
+            return;
+        }
+        if (!account.refresh_token) {
+            reportFailure({
+                error: `No refresh token stored for account "${account.account_id}". Run "agent-kakaotalk auth login" to re-authenticate.`,
+                code: 'refresh_token_missing',
+            }, options.pretty);
+            return;
+        }
+        let refreshed;
+        try {
+            refreshed = await refreshKakaoOAuthToken({
+                accessToken: account.oauth_token,
+                refreshToken: account.refresh_token,
+                deviceUuid: account.device_uuid,
+            });
+        }
+        catch (err) {
+            if (!(err instanceof KakaoOAuthRefreshError))
+                throw err;
+            reportFailure({
+                error: `${err.message}. The stored credential was left unchanged; run "agent-kakaotalk auth login" if refresh keeps failing.`,
+                code: err.code,
+                server_status: err.serverStatus,
+                http_status: err.httpStatus,
+            }, options.pretty);
+            return;
+        }
+        const updatedAt = new Date().toISOString();
+        let saved;
+        try {
+            saved = await credManager.replaceAccountIfUnchanged(account, {
+                ...account,
+                oauth_token: refreshed.accessToken,
+                refresh_token: refreshed.refreshToken,
+                updated_at: updatedAt,
+            });
+        }
+        catch (err) {
+            if (err instanceof WriteCommittedError) {
+                reportFailure({
+                    error: `Kakao issued new tokens for account "${account.account_id}" and they were saved, but a step after the save failed (${localErrorReason(err.cause)}). The saved credential can be used; run "agent-kakaotalk auth status --account ${account.account_id}" to confirm it, or "agent-kakaotalk auth login" if it is missing after a crash.`,
+                    code: 'refresh_persist_incomplete',
+                }, options.pretty);
+                return;
+            }
+            reportFailure({
+                error: `Kakao issued new tokens for account "${account.account_id}", but saving them failed (${localErrorReason(err)}). The credential file was left unchanged, but its refresh token may no longer be accepted; run "agent-kakaotalk auth login" if the next refresh fails.`,
+                code: 'refresh_persist_failed',
+            }, options.pretty);
+            return;
+        }
+        if (!saved) {
+            reportFailure({
+                error: `Account "${account.account_id}" was logged out or re-authenticated while the refresh was in progress. The refreshed tokens were discarded and the stored credentials were left as they are.`,
+                code: 'refresh_account_changed',
+            }, options.pretty);
+            return;
+        }
+        console.log(formatOutput({
+            account_id: account.account_id,
+            refreshed: true,
+            expires_in: refreshed.expiresIn ?? null,
+            updated_at: updatedAt,
+        }, options.pretty));
+    }
+    catch (err) {
+        reportFailure({ error: err instanceof Error ? err.message : String(err), code: 'refresh_failed' }, options.pretty);
+    }
+}
 async function logoutAction(options) {
     try {
         const credManager = new CredentialManager();
@@ -468,6 +586,11 @@ export const authCommand = new Command('auth')
     .option('--account <id>', 'Use a specific KakaoTalk account')
     .option('--pretty', 'Pretty print JSON output')
     .action(statusAction))
+    .addCommand(new Command('refresh')
+    .description('Renew the stored access token with the saved refresh token (no password or phone needed)')
+    .option('--account <id>', 'Account to refresh (default: current)')
+    .option('--pretty', 'Pretty print JSON output')
+    .action(refreshAction))
     .addCommand(new Command('logout')
     .description('Remove stored credentials')
     .option('--account <id>', 'Account to remove (default: current)')

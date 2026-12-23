@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
+import { parseJsonPreservingIntegers } from '../../shared/utils/exact-json.js';
 import { extractThreadFields } from './chat-log-fields.js';
 import { extractMentions } from './mention.js';
-import { parseJsonPreservingIntegers } from './protocol/exact-json.js';
 import { KAKAO_EMOTICON_KIND_BY_TYPE, } from './types.js';
 function longToString(v) {
     if (v && typeof v === 'object' && 'high' in v && 'low' in v) {

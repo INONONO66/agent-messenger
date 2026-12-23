@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import WebSocket from 'ws';
-import { DiscordGatewayOpcode, DiscordIntent, DiscordVoiceServerUpdateSchema, DiscordVoiceStateUpdateSchema } from './types.js';
+import { DiscordGatewayOpcode, DiscordIntent, DiscordVoiceServerUpdateSchema, DiscordVoiceStateUpdateSchema, } from './types.js';
 const GATEWAY_URL = 'wss://gateway.discord.gg/?v=10&encoding=json';
 const GATEWAY_QUERY = '?v=10&encoding=json';
 const RECONNECT_BASE_DELAY = 1_000;
@@ -154,9 +154,7 @@ export class DiscordBotListener {
         return this.emitter.listenerCount(event);
     }
     botUserId() {
-        return this.readySocket === this.ws && this.ws?.readyState === WebSocket.OPEN
-            ? this.cachedUser?.id
-            : undefined;
+        return this.readySocket === this.ws && this.ws?.readyState === WebSocket.OPEN ? this.cachedUser?.id : undefined;
     }
     sendVoiceState(guildId, channelId, selfMute, selfDeaf) {
         if (!this.botUserId())
@@ -169,7 +167,9 @@ export class DiscordBotListener {
     }
     registerVoiceTeardown(destroy) {
         this.voiceTeardowns.add(destroy);
-        return () => { this.voiceTeardowns.delete(destroy); };
+        return () => {
+            this.voiceTeardowns.delete(destroy);
+        };
     }
     destroyVoice() {
         for (const destroy of this.voiceTeardowns)

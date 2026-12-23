@@ -1,4 +1,5 @@
 import { mkdir } from 'node:fs/promises';
+import { runPreSendHook } from '../../shared/pre-send-hook.js';
 import pkg from '../../../package.json' with { type: 'json' };
 import { findFuzzyChats, mergeChats, normalizeChatSearchText } from './chat-utils.js';
 import { TdReceiver } from './receiver.js';
@@ -210,6 +211,14 @@ export class TelegramTdlibClient {
     async sendMessage(reference, text) {
         await this.ensureReady();
         const chat = await this.resolveChat(reference);
+        await runPreSendHook({
+            version: 1,
+            platform: 'telegram',
+            account: this.account.account_id,
+            action: 'send',
+            target: { id: String(chat.id) },
+            text,
+        });
         const message = (await this.call({
             '@type': 'sendMessage',
             chat_id: chat.id,
@@ -237,6 +246,14 @@ export class TelegramTdlibClient {
     async editMessage(reference, messageId, text) {
         await this.ensureReady();
         const chat = await this.resolveChat(reference);
+        await runPreSendHook({
+            version: 1,
+            platform: 'telegram',
+            account: this.account.account_id,
+            action: 'edit',
+            target: { id: String(chat.id) },
+            text,
+        });
         const message = (await this.call({
             '@type': 'editMessageText',
             chat_id: chat.id,

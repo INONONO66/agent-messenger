@@ -1,6 +1,9 @@
 import { WebClient } from '@slack/web-api'
 import { z } from 'zod'
 
+import { collectPayloadText, isPreSendHookConfigured, runPreSendHook, type PreSendEvent } from '@/shared/pre-send-hook'
+import { TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
+
 import { checkDownloadSize, downloadRequest, type DownloadOptions, readDownload } from '../../shared/download'
 import {
   mapSlackListItem,
@@ -26,13 +29,16 @@ import {
 
 const MAX_RETRIES = 3
 const RATE_LIMIT_ERROR_CODE = 'slack_webapi_rate_limited_error'
+const USER_ID_PATTERN = /^[UW][A-Z0-9]+$/
 
 export class SlackBotClient {
   private client: WebClient | null = null
+  private authTeam: { client: WebClient; teamId: string } | undefined
   private token: string | null = null
 
   async login(credentials?: { token: string }): Promise<this> {
     if (credentials) {
+      this.authTeam = undefined
       const { token } = credentials
       if (!token) {
         throw new SlackBotError('Token is required', 'missing_token')
@@ -51,6 +57,28 @@ export class SlackBotClient {
       await this.login({ token: creds.token })
     }
     return this
+  }
+
+  // Authorizes a write and returns the client it was authorized for. Callers send through that client, so a
+  // concurrent login() cannot make the hook approve one workspace while the transport writes to another.
+  private async authorizeWrite(event: PreSendEvent): Promise<WebClient> {
+    const client = this.ensureAuth()
+    if (!(await isPreSendHookConfigured())) return client
+    const teamId = this.authTeam?.client === client ? this.authTeam.teamId : (await this.testAuth()).team_id
+    const target =
+      event.target.kind === 'channel'
+        ? { ...event.target, id: await this.resolveChannel(event.target.id) }
+        : event.target
+    this.assertCurrentClient(client)
+    await runPreSendHook({ ...event, account: teamId, target })
+    this.assertCurrentClient(client)
+    return client
+  }
+
+  private assertCurrentClient(client: WebClient): void {
+    if (this.client !== client) {
+      throw new SlackBotError('Authentication changed while authorizing the write. Retry the request.', 'auth_changed')
+    }
   }
 
   private ensureAuth(): WebClient {
@@ -97,9 +125,12 @@ export class SlackBotClient {
     user?: string
     team?: string
   }> {
+    const client = this.ensureAuth()
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().auth.test()
+      const response = await client.auth.test()
       this.checkResponse(response)
+      // Cache the team only for the client that answered, so a stale result cannot survive a re-login.
+      if (this.client === client && response.team_id) this.authTeam = { client, teamId: response.team_id }
       return {
         user_id: response.user_id!,
         team_id: response.team_id!,
@@ -122,8 +153,23 @@ export class SlackBotClient {
       mrkdwn?: boolean
     },
   ): Promise<SlackMessage> {
+    // Blocks and attachments are published alongside the fallback text, so the policy sees all of it.
+    const richContent = {
+      ...(options?.blocks === undefined ? {} : { blocks: options.blocks }),
+      ...(options?.attachments === undefined ? {} : { attachments: options.attachments }),
+    }
+    const hasRichContent = Object.keys(richContent).length > 0
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: options?.thread_ts ? 'reply' : 'send',
+      // chat.postMessage also accepts a user ID and delivers it as a DM, so report it as a recipient.
+      target: { kind: USER_ID_PATTERN.test(channel) ? 'user' : 'channel', id: channel, threadId: options?.thread_ts },
+      text: hasRichContent ? [text, ...collectPayloadText(richContent)].filter(Boolean).join('\n') : text,
+      ...(hasRichContent ? { richContent } : {}),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.postMessage({
+      const response = await client.chat.postMessage({
         channel,
         text,
         thread_ts: options?.thread_ts,
@@ -147,15 +193,27 @@ export class SlackBotClient {
   }
 
   async pinMessage(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'pin',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().pins.add({ channel, timestamp: ts })
+      const response = await client.pins.add({ channel, timestamp: ts })
       this.checkResponse(response)
     })
   }
 
   async unpinMessage(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'unpin',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().pins.remove({ channel, timestamp: ts })
+      const response = await client.pins.remove({ channel, timestamp: ts })
       this.checkResponse(response)
     })
   }
@@ -167,8 +225,16 @@ export class SlackBotClient {
     threadTs?: string,
     options?: { readonly blocks?: readonly unknown[] },
   ): Promise<{ readonly scheduledMessageId: string; readonly channelId: string; readonly postAt: number }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'schedule',
+      target: { kind: 'channel', id: channel, threadId: threadTs },
+      text: options?.blocks ? [text, ...collectPayloadText(options.blocks)].filter(Boolean).join('\n') : text,
+      ...(options?.blocks ? { richContent: { blocks: options.blocks } } : {}),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.scheduleMessage({
+      const response = await client.chat.scheduleMessage({
         channel,
         text,
         post_at: postAt,
@@ -185,8 +251,14 @@ export class SlackBotClient {
   }
 
   async markRead(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'markRead',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.mark({ channel, ts })
+      const response = await client.conversations.mark({ channel, ts })
       this.checkResponse(response)
     })
   }
@@ -214,8 +286,16 @@ export class SlackBotClient {
   }
 
   async createListItem(listId: string, initialFields: readonly SlackListFieldInput[]): Promise<SlackListItem> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'create',
+      target: { id: listId },
+      text: collectPayloadText(initialFields).join('\n'),
+      richContent: { initialFields },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.items.create', {
+      const response = await client.apiCall('slackLists.items.create', {
         list_id: listId,
         initial_fields: initialFields,
       })
@@ -225,22 +305,43 @@ export class SlackBotClient {
   }
 
   async updateListItems(listId: string, cells: readonly SlackListCell[]): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'edit',
+      target: { id: listId },
+      text: collectPayloadText(cells).join('\n'),
+      richContent: { cells },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.items.update', { list_id: listId, cells })
+      const response = await client.apiCall('slackLists.items.update', { list_id: listId, cells })
       this.checkResponse(response)
     })
   }
 
   async deleteListItem(listId: string, itemId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'delete',
+      target: { id: listId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.items.delete', { list_id: listId, id: itemId })
+      const response = await client.apiCall('slackLists.items.delete', { list_id: listId, id: itemId })
       this.checkResponse(response)
     })
   }
 
   async createList(name: string, options: SlackListCreateOptions = {}): Promise<{ readonly listId: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'create',
+      target: { id: name },
+      text: [name, ...collectPayloadText(options.descriptionBlocks)].join('\n'),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('slackLists.create', {
+      const response = await client.apiCall('slackLists.create', {
         name,
         description_blocks: options.descriptionBlocks,
         schema: options.schema,
@@ -258,8 +359,15 @@ export class SlackBotClient {
     markdown: string,
     options?: { readonly channelId?: string },
   ): Promise<{ readonly canvasId: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'create',
+      target: options?.channelId ? { kind: 'channel', id: options.channelId } : { id: title },
+      text: `${title}\n${markdown}`,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('canvases.create', {
+      const response = await client.apiCall('canvases.create', {
         title,
         document_content: { type: 'markdown', markdown },
         channel_id: options?.channelId,
@@ -270,8 +378,16 @@ export class SlackBotClient {
   }
 
   async editCanvas(canvasId: string, changes: readonly SlackCanvasChange[]): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'edit',
+      target: { id: canvasId },
+      text: collectPayloadText(changes).join('\n'),
+      richContent: { changes },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('canvases.edit', { canvas_id: canvasId, changes })
+      const response = await client.apiCall('canvases.edit', { canvas_id: canvasId, changes })
       this.checkResponse(response)
     })
   }
@@ -281,8 +397,15 @@ export class SlackBotClient {
     markdown: string,
     title?: string,
   ): Promise<{ readonly canvasId: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'create',
+      target: { kind: 'channel', id: channelId },
+      text: [title, markdown].filter(Boolean).join('\n'),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('conversations.canvases.create', {
+      const response = await client.apiCall('conversations.canvases.create', {
         channel_id: channelId,
         document_content: { type: 'markdown', markdown },
         title,
@@ -331,8 +454,14 @@ export class SlackBotClient {
     // Normalize emoji (remove colons if present)
     const normalizedEmoji = emoji.replace(/^:|:$/g, '')
 
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'react',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reactions.add({
+      const response = await client.reactions.add({
         channel,
         timestamp,
         name: normalizedEmoji,
@@ -345,8 +474,14 @@ export class SlackBotClient {
     // Normalize emoji (remove colons if present)
     const normalizedEmoji = emoji.replace(/^:|:$/g, '')
 
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'react',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reactions.remove({
+      const response = await client.reactions.remove({
         channel,
         timestamp,
         name: normalizedEmoji,
@@ -356,8 +491,15 @@ export class SlackBotClient {
   }
 
   async addBookmark(channel: string, title: string, link: string): Promise<SlackBookmark> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'create',
+      target: { kind: 'channel', id: channel },
+      text: title,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('bookmarks.add', {
+      const response = await client.apiCall('bookmarks.add', {
         channel_id: channel,
         title,
         link,
@@ -370,8 +512,14 @@ export class SlackBotClient {
   }
 
   async removeBookmark(channel: string, bookmarkId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'delete',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('bookmarks.remove', {
+      const response = await client.apiCall('bookmarks.remove', {
         channel_id: channel,
         bookmark_id: bookmarkId,
       })
@@ -565,8 +713,15 @@ export class SlackBotClient {
   }
 
   async updateMessage(channel: string, ts: string, text: string): Promise<SlackMessage> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'edit',
+      target: { kind: 'channel', id: channel },
+      text,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.update({ channel, ts, text })
+      const response = await client.chat.update({ channel, ts, text })
       this.checkResponse(response)
       const msg = (response as any).message
       return {
@@ -597,8 +752,15 @@ export class SlackBotClient {
   }
 
   async setAssistantStatus(channel: string, threadTs: string, status: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'edit',
+      target: { kind: 'channel', id: channel, threadId: threadTs },
+      text: status,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().assistant.threads.setStatus({
+      const response = await client.assistant.threads.setStatus({
         channel_id: channel,
         thread_ts: threadTs,
         status,
@@ -608,15 +770,27 @@ export class SlackBotClient {
   }
 
   async joinChannel(channel: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'join',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.join({ channel })
+      const response = await client.conversations.join({ channel })
       this.checkResponse(response)
     })
   }
 
   async deleteMessage(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'delete',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.delete({ channel, ts })
+      const response = await client.chat.delete({ channel, ts })
       this.checkResponse(response)
     })
   }
@@ -627,8 +801,15 @@ export class SlackBotClient {
     filename: string,
     options?: { thread_ts?: string; title?: string; initial_comment?: string },
   ): Promise<SlackFile> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'upload',
+      target: { kind: 'channel', id: channel, threadId: options?.thread_ts },
+      text: options?.initial_comment,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().files.uploadV2({
+      const response = await client.files.uploadV2({
         channel_id: channel,
         file,
         filename,
@@ -673,12 +854,14 @@ export class SlackBotClient {
     if (!this.token) {
       throw new SlackBotError('Not authenticated. Call .login() first.', 'not_authenticated')
     }
+    // A caller's signal owns the download's lifetime; without one the shared transfer limit applies.
+    const signal = options.signal ?? AbortSignal.timeout(TRANSFER_TIMEOUT_MS)
     const headers = { Authorization: `Bearer ${this.token}` }
     return downloadRequest(options, async () => {
       // The Web API client's metadata call cannot cancel an in-flight request.
       const metadata = await fetch(`https://slack.com/api/files.info?file=${encodeURIComponent(fileId)}`, {
         headers,
-        signal: options.signal,
+        signal,
       })
       if (!metadata.ok) {
         await metadata.body?.cancel()
@@ -689,7 +872,7 @@ export class SlackBotClient {
       const file = parsed.data.file
       checkDownloadSize(file.size, options)
       if (!file.url_private) throw new SlackBotError('File has no download URL', 'no_download_url')
-      const response = await fetch(file.url_private, { headers, signal: options.signal })
+      const response = await fetch(file.url_private, { headers, signal })
       if (!response.ok) {
         await response.body?.cancel()
         throw new SlackBotError(`Failed to download file: ${response.statusText}`, 'download_failed')
@@ -699,8 +882,14 @@ export class SlackBotClient {
   }
 
   async deleteFile(fileId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slackbot',
+      action: 'delete',
+      target: { id: fileId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().files.delete({ file: fileId })
+      const response = await client.files.delete({ file: fileId })
       this.checkResponse(response)
     })
   }

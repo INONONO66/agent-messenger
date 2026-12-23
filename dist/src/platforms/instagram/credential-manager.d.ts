@@ -1,6 +1,6 @@
 import { type InstagramAccount, type InstagramAccountPaths, type InstagramConfig, type InstagramDevice } from './types.js';
 export declare class InstagramCredentialManager {
-    private configDir;
+    readonly configDir: string;
     private credentialsPath;
     private instagramRootDir;
     private devicePath;

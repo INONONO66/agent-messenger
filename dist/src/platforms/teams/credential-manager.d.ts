@@ -1,7 +1,7 @@
 import type { TeamsAccount, TeamsAccountType, TeamsAuthMethod, TeamsConfig, TeamsRegion } from './types.js';
 export declare class TeamsCredentialManager {
     static accountOverride?: TeamsAccountType;
-    private configDir;
+    readonly configDir: string;
     private credentialsPath;
     constructor(configDir?: string);
     loadConfig(): Promise<TeamsConfig | null>;

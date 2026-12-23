@@ -23,6 +23,10 @@ export declare class DiscordBotClient {
     private updateBucket;
     private handleRateLimitResponse;
     private sleep;
+    private isTimeout;
+    private timeoutError;
+    private readBody;
+    private readErrorBody;
     private handleErrorResponse;
     private request;
     private requestFormData;
