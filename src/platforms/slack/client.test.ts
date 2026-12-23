@@ -1078,7 +1078,11 @@ describe('SlackClient', () => {
       })
 
       const originalFetch = globalThis.fetch
-      globalThis.fetch = async () => new Response(Buffer.from('test content'), { status: 200 })
+      let capturedSignal: AbortSignal | null = null
+      globalThis.fetch = async (_url: any, init: any = {}) => {
+        capturedSignal = init?.signal ?? null
+        return new Response(Buffer.from('test content'), { status: 200 })
+      }
 
       try {
         const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
@@ -1086,6 +1090,7 @@ describe('SlackClient', () => {
         client.client = mockWebClient as unknown as WebClient
 
         const result = await client.downloadFile('F123')
+        expect(capturedSignal).toBeInstanceOf(AbortSignal)
         expect(result.file.id).toBe('F123')
         expect(result.buffer).toBeInstanceOf(Buffer)
         expect(result.buffer.toString()).toBe('test content')

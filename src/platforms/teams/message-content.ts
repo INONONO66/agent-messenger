@@ -4,6 +4,7 @@ export interface TeamsMessageContent {
   files?: string[]
 }
 
+export const TEAMS_REPLY_ITEMTYPE = 'http://schema.skype.com/Reply'
 const AMS_IMAGE_ITEMTYPE = 'http://schema.skype.com/AMSImage'
 const EMOJI_ITEMTYPE = 'http://schema.skype.com/Emoji'
 const HTML_TAG_PATTERN = /<\/?[a-z][^>]*>/i
@@ -31,8 +32,9 @@ const NAMED_ENTITIES: Record<string, string> = {
   deg: '°',
   euro: '€',
 }
-// Placeholder for a <pre> block while the surrounding text is reflowed.
-const PRE_PLACEHOLDER = /\u0000(\d+)\u0000/g
+// Marks the placeholder of a <pre> block while the surrounding text is reflowed.
+const PRE_MARK = '\u0000'
+const PRE_PLACEHOLDER = new RegExp(`${PRE_MARK}(\\d+)${PRE_MARK}`, 'g')
 
 // Channel messages (CSA API) carry no `messagetype`, so their body only counts
 // as HTML when it actually contains tags; plain text passes through untouched.
@@ -52,11 +54,18 @@ export function parseTeamsContent(
   }
 }
 
+export function quotedMessageId(html: string): string | undefined {
+  for (const tag of html.match(/<blockquote\b[^>]*>/gi) ?? []) {
+    if (attribute(tag, 'itemtype') === TEAMS_REPLY_ITEMTYPE) return attribute(tag, 'itemid')
+  }
+  return undefined
+}
+
 export function teamsHtmlToText(html: string): string {
   const preBlocks: string[] = []
   const withPlaceholders = html.replace(/<pre\b[^>]*>[\s\S]*?<\/pre>/gi, (block) => {
     preBlocks.push(preToText(block))
-    return `<p>\u0000${preBlocks.length - 1}\u0000</p>`
+    return `<p>${PRE_MARK}${preBlocks.length - 1}${PRE_MARK}</p>`
   })
   return inlineToText(withPlaceholders)
     .replace(/\n{3,}/g, '\n\n')

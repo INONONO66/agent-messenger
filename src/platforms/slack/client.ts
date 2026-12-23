@@ -1,5 +1,8 @@
 import { WebClient } from '@slack/web-api'
 
+import { collectPayloadText, isPreSendHookConfigured, runPreSendHook, type PreSendEvent } from '@/shared/pre-send-hook'
+import { TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
+
 import {
   mapSlackListItem,
   type SlackCanvasChange,
@@ -56,16 +59,23 @@ export class SlackError extends Error {
 
 const MAX_RETRIES = 3
 const RATE_LIMIT_ERROR_CODE = 'slack_webapi_rate_limited_error'
+const USER_ID_PATTERN = /^[UW][A-Z0-9]+$/
 
 export class SlackClient {
   private client: WebClient | null = null
+  private authTeam: { client: WebClient; teamId: string } | undefined
   private token: string | null = null
   private cookie: string | null = null
 
-  constructor(private readonly options: { readonly retries?: number } = {}) {}
+  private readonly retries: number | undefined
+
+  constructor(options: { readonly retries?: number } = {}) {
+    this.retries = options.retries
+  }
 
   async login(credentials?: { token: string; cookie: string }): Promise<this> {
     if (credentials) {
+      this.authTeam = undefined
       if (!credentials.token) {
         throw new SlackError('Token is required', 'missing_token')
       }
@@ -76,10 +86,10 @@ export class SlackClient {
       this.cookie = credentials.cookie
       this.client = new WebClient(credentials.token, {
         headers: { Cookie: `d=${credentials.cookie}` },
-        ...(this.options.retries === undefined
+        ...(this.retries === undefined
           ? {}
           : {
-              retryConfig: { retries: this.options.retries },
+              retryConfig: { retries: this.retries },
               rejectRateLimitedCalls: true,
             }),
       })
@@ -100,6 +110,28 @@ export class SlackClient {
     return this.login({ token: workspace.token, cookie: workspace.cookie })
   }
 
+  // Authorizes a write and returns the client it was authorized for. Callers send through that client, so a
+  // concurrent login() cannot make the hook approve one workspace while the transport writes to another.
+  private async authorizeWrite(event: PreSendEvent): Promise<WebClient> {
+    const client = this.ensureAuth()
+    if (!(await isPreSendHookConfigured())) return client
+    const teamId = this.authTeam?.client === client ? this.authTeam.teamId : (await this.testAuth()).team_id
+    const target =
+      event.target.kind === 'channel'
+        ? { ...event.target, id: await this.resolveChannel(event.target.id) }
+        : event.target
+    this.assertCurrentClient(client)
+    await runPreSendHook({ ...event, account: teamId, target })
+    this.assertCurrentClient(client)
+    return client
+  }
+
+  private assertCurrentClient(client: WebClient): void {
+    if (this.client !== client) {
+      throw new SlackError('Authentication changed while authorizing the write. Retry the request.', 'auth_changed')
+    }
+  }
+
   private ensureAuth(): WebClient {
     if (!this.client) {
       throw new SlackError('Not authenticated. Call .login() first.', 'not_authenticated')
@@ -109,7 +141,7 @@ export class SlackClient {
 
   private async withRetry<T>(operation: () => Promise<T>): Promise<T> {
     let lastError: Error | undefined
-    const retries = this.options.retries ?? MAX_RETRIES
+    const retries = this.retries ?? MAX_RETRIES
     for (let attempt = 0; attempt <= retries; attempt++) {
       try {
         return await operation()
@@ -137,9 +169,12 @@ export class SlackClient {
   }
 
   async testAuth(): Promise<{ user_id: string; team_id: string; user?: string; team?: string }> {
+    const client = this.ensureAuth()
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().auth.test()
+      const response = await client.auth.test()
       this.checkResponse(response)
+      // Cache the team only for the client that answered, so a stale result cannot survive a re-login.
+      if (this.client === client && response.team_id) this.authTeam = { client, teamId: response.team_id }
       return {
         user_id: response.user_id!,
         team_id: response.team_id!,
@@ -239,8 +274,18 @@ export class SlackClient {
     threadTs?: string,
     options?: { readonly blocks?: unknown[] },
   ): Promise<SlackMessage> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: threadTs ? 'reply' : 'send',
+      // chat.postMessage also accepts a user ID and delivers it as a DM, so report it as a recipient.
+      target: { kind: USER_ID_PATTERN.test(channel) ? 'user' : 'channel', id: channel, threadId: threadTs },
+      // Blocks are published alongside the fallback text, so the policy sees all of it.
+      text: options?.blocks ? [text, ...collectPayloadText(options.blocks)].filter(Boolean).join('\n') : text,
+      ...(options?.blocks ? { richContent: { blocks: options.blocks } } : {}),
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.postMessage({
+      const response = await client.chat.postMessage({
         channel,
         text,
         thread_ts: threadTs,
@@ -292,8 +337,15 @@ export class SlackClient {
   }
 
   async updateMessage(channel: string, ts: string, text: string): Promise<SlackMessage> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { kind: 'channel', id: channel },
+      text,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.update({
+      const response = await client.chat.update({
         channel,
         ts,
         text,
@@ -305,8 +357,14 @@ export class SlackClient {
   }
 
   async deleteMessage(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'delete',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.delete({
+      const response = await client.chat.delete({
         channel,
         ts,
       })
@@ -315,8 +373,14 @@ export class SlackClient {
   }
 
   async addReaction(channel: string, ts: string, emoji: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'react',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reactions.add({
+      const response = await client.reactions.add({
         channel,
         timestamp: ts,
         name: emoji,
@@ -326,8 +390,14 @@ export class SlackClient {
   }
 
   async removeReaction(channel: string, ts: string, emoji: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'react',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reactions.remove({
+      const response = await client.reactions.remove({
         channel,
         timestamp: ts,
         name: emoji,
@@ -400,8 +470,15 @@ export class SlackClient {
     filename: string,
     options?: { thread_ts?: string; title?: string; initial_comment?: string },
   ): Promise<SlackFile> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'upload',
+      target: { kind: 'channel', id: channels[0] ?? '', threadId: options?.thread_ts },
+      text: options?.initial_comment,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().files.uploadV2({
+      const response = await client.files.uploadV2({
         channel_id: channels[0],
         file,
         filename,
@@ -424,8 +501,15 @@ export class SlackClient {
     files: { file: Buffer; filename: string; title?: string }[],
     options: { channel: string; threadTs?: string; comment?: string; title?: string },
   ): Promise<SlackFile[]> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'upload',
+      target: { kind: 'channel', id: options.channel, threadId: options.threadTs },
+      text: options.comment,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().files.uploadV2({
+      const response = await client.files.uploadV2({
         channel_id: options.channel,
         thread_ts: options.threadTs,
         initial_comment: options.comment,
@@ -478,6 +562,7 @@ export class SlackClient {
         Authorization: `Bearer ${this.token!}`,
         Cookie: `d=${this.cookie!}`,
       },
+      signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
     })
 
     if (!response.ok) {
@@ -585,8 +670,14 @@ export class SlackClient {
   }
 
   async markRead(channelId: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'markRead',
+      target: { kind: 'channel', id: channelId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.mark({
+      const response = await client.conversations.mark({
         channel: channelId,
         ts,
       })
@@ -656,8 +747,9 @@ export class SlackClient {
   }
 
   async openConversation(users: string): Promise<{ channel_id: string; already_open: boolean }> {
+    const client = await this.authorizeWrite({ version: 1, platform: 'slack', action: 'create', target: { id: users } })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.open({ users })
+      const response = await client.conversations.open({ users })
       this.checkResponse(response)
 
       return {
@@ -703,15 +795,27 @@ export class SlackClient {
   }
 
   async pinMessage(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'pin',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().pins.add({ channel, timestamp: ts })
+      const response = await client.pins.add({ channel, timestamp: ts })
       this.checkResponse(response)
     })
   }
 
   async unpinMessage(channel: string, ts: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'unpin',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().pins.remove({ channel, timestamp: ts })
+      const response = await client.pins.remove({ channel, timestamp: ts })
       this.checkResponse(response)
     })
   }
@@ -733,8 +837,15 @@ export class SlackClient {
     link: string,
     options?: { type?: string; emoji?: string },
   ): Promise<SlackBookmark> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { kind: 'channel', id: channel },
+      text: title,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('bookmarks.add', {
+      const response = await client.apiCall('bookmarks.add', {
         channel_id: channel,
         title,
         link,
@@ -757,8 +868,15 @@ export class SlackClient {
     bookmarkId: string,
     options: Partial<Pick<SlackBookmark, 'title' | 'link' | 'emoji'>>,
   ): Promise<SlackBookmark> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { kind: 'channel', id: channel },
+      text: options.title,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('bookmarks.edit', {
+      const response = await client.apiCall('bookmarks.edit', {
         channel_id: channel,
         bookmark_id: bookmarkId,
         ...options,
@@ -770,8 +888,14 @@ export class SlackClient {
   }
 
   async removeBookmark(channel: string, bookmarkId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'delete',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('bookmarks.remove', {
+      const response = await client.apiCall('bookmarks.remove', {
         channel_id: channel,
         bookmark_id: bookmarkId,
       })
@@ -810,8 +934,15 @@ export class SlackClient {
     postAt: number,
     threadTs?: string,
   ): Promise<SlackScheduledMessage> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'schedule',
+      target: { kind: 'channel', id: channel, threadId: threadTs },
+      text,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.scheduleMessage({
+      const response = await client.chat.scheduleMessage({
         channel,
         text,
         post_at: postAt,
@@ -852,8 +983,14 @@ export class SlackClient {
   }
 
   async deleteScheduledMessage(channel: string, scheduledMessageId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'delete',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.deleteScheduledMessage({
+      const response = await client.chat.deleteScheduledMessage({
         channel,
         scheduled_message_id: scheduledMessageId,
       })
@@ -862,8 +999,15 @@ export class SlackClient {
   }
 
   async createChannel(name: string, isPrivate?: boolean): Promise<SlackChannel> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { id: name },
+      text: name,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.create({ name, is_private: isPrivate })
+      const response = await client.conversations.create({ name, is_private: isPrivate })
       this.checkResponse(response)
 
       return mapChannel(response.channel, { name })
@@ -871,31 +1015,57 @@ export class SlackClient {
   }
 
   async archiveChannel(channel: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'archive',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.archive({ channel })
+      const response = await client.conversations.archive({ channel })
       this.checkResponse(response)
     })
   }
 
   async setChannelTopic(channel: string, topic: string): Promise<{ topic: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { kind: 'channel', id: channel },
+      text: topic,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.setTopic({ channel, topic })
+      const response = await client.conversations.setTopic({ channel, topic })
       this.checkResponse(response)
       return { topic: (response as any).topic || topic }
     })
   }
 
   async setChannelPurpose(channel: string, purpose: string): Promise<{ purpose: string }> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { kind: 'channel', id: channel },
+      text: purpose,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.setPurpose({ channel, purpose })
+      const response = await client.conversations.setPurpose({ channel, purpose })
       this.checkResponse(response)
       return { purpose: (response as any).purpose || purpose }
     })
   }
 
   async inviteToChannel(channel: string, users: string): Promise<SlackChannel> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'invite',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.invite({ channel, users })
+      const response = await client.conversations.invite({ channel, users })
       this.checkResponse(response)
 
       return mapChannel(response.channel)
@@ -903,8 +1073,14 @@ export class SlackClient {
   }
 
   async joinChannel(channel: string): Promise<SlackChannel> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'join',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.join({ channel })
+      const response = await client.conversations.join({ channel })
       this.checkResponse(response)
 
       return mapChannel(response.channel)
@@ -912,8 +1088,14 @@ export class SlackClient {
   }
 
   async leaveChannel(channel: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'leave',
+      target: { kind: 'channel', id: channel },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().conversations.leave({ channel })
+      const response = await client.conversations.leave({ channel })
       this.checkResponse(response)
     })
   }
@@ -937,8 +1119,15 @@ export class SlackClient {
   }
 
   async setUserProfile(profile: SlackUserProfile): Promise<SlackUserProfile> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { id: '@me' },
+      text: profile.status_text,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().users.profile.set({ profile: profile as any })
+      const response = await client.users.profile.set({ profile: profile as any })
       this.checkResponse(response)
 
       return mapUserProfile((response as any).profile)
@@ -946,8 +1135,15 @@ export class SlackClient {
   }
 
   async postEphemeral(channel: string, user: string, text: string): Promise<string> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'send',
+      target: { kind: 'channel', id: channel },
+      text,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().chat.postEphemeral({ channel, user, text })
+      const response = await client.chat.postEphemeral({ channel, user, text })
       this.checkResponse(response)
       return (response as any).message_ts || ''
     })
@@ -962,8 +1158,15 @@ export class SlackClient {
   }
 
   async addReminder(text: string, time: number, options?: { user?: string }): Promise<SlackReminder> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { id: options?.user ?? '@me' },
+      text,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reminders.add({ text, time: time as any, user: options?.user })
+      const response = await client.reminders.add({ text, time: time as any, user: options?.user })
       this.checkResponse(response)
 
       return mapReminder((response as any).reminder, { text, time })
@@ -980,22 +1183,40 @@ export class SlackClient {
   }
 
   async completeReminder(reminderId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'complete',
+      target: { id: reminderId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reminders.complete({ reminder: reminderId })
+      const response = await client.reminders.complete({ reminder: reminderId })
       this.checkResponse(response)
     })
   }
 
   async deleteReminder(reminderId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'delete',
+      target: { id: reminderId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().reminders.delete({ reminder: reminderId })
+      const response = await client.reminders.delete({ reminder: reminderId })
       this.checkResponse(response)
     })
   }
 
   async deleteFile(fileId: string): Promise<void> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'delete',
+      target: { id: fileId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().files.delete({ file: fileId })
+      const response = await client.files.delete({ file: fileId })
       this.checkResponse(response)
     })
   }
@@ -1028,8 +1249,15 @@ export class SlackClient {
     name: string,
     options?: { handle?: string; description?: string; channels?: string[] },
   ): Promise<SlackUsergroup> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'create',
+      target: { id: name },
+      text: name,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('usergroups.create', {
+      const response = await client.apiCall('usergroups.create', {
         name,
         handle: options?.handle,
         description: options?.description,
@@ -1044,8 +1272,15 @@ export class SlackClient {
     usergroupId: string,
     options: { name?: string; handle?: string; description?: string; channels?: string[] },
   ): Promise<SlackUsergroup> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { id: usergroupId },
+      text: options.description,
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('usergroups.update', {
+      const response = await client.apiCall('usergroups.update', {
         usergroup: usergroupId,
         name: options.name,
         handle: options.handle,
@@ -1058,8 +1293,14 @@ export class SlackClient {
   }
 
   async disableUsergroup(usergroupId: string): Promise<SlackUsergroup> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'disable',
+      target: { id: usergroupId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('usergroups.disable', {
+      const response = await client.apiCall('usergroups.disable', {
         usergroup: usergroupId,
       })
       this.checkResponse(response)
@@ -1068,8 +1309,14 @@ export class SlackClient {
   }
 
   async enableUsergroup(usergroupId: string): Promise<SlackUsergroup> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'enable',
+      target: { id: usergroupId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('usergroups.enable', {
+      const response = await client.apiCall('usergroups.enable', {
         usergroup: usergroupId,
       })
       this.checkResponse(response)
@@ -1089,8 +1336,14 @@ export class SlackClient {
   }
 
   async updateUsergroupMembers(usergroupId: string, users: string[]): Promise<SlackUsergroup> {
+    const client = await this.authorizeWrite({
+      version: 1,
+      platform: 'slack',
+      action: 'edit',
+      target: { id: usergroupId },
+    })
     return this.withRetry(async () => {
-      const response = await this.ensureAuth().apiCall('usergroups.users.update', {
+      const response = await client.apiCall('usergroups.users.update', {
         usergroup: usergroupId,
         users: users.join(','),
       })

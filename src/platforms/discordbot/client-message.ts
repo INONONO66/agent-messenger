@@ -1,4 +1,7 @@
 import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+import { runPreSendHook } from '@/shared/pre-send-hook'
 
 import type { DiscordCreateMessageOptions, DiscordFile, DiscordFileData, DiscordMessage } from './types'
 import { DiscordBotError } from './types'
@@ -44,6 +47,16 @@ export async function createMessage(
     payload.message_reference = { message_id: options.reply_to, fail_if_not_exists: false }
   if (options.components !== undefined) payload.components = options.components
 
+  // Only paths on disk are reported: in-memory bytes have none.
+  const paths = files.flatMap((file) => (file.path === undefined ? [] : [resolve(file.path)]))
+  await runPreSendHook({
+    version: 1,
+    platform: 'discordbot',
+    action: files.length > 0 ? 'upload' : options.reply_to ? 'reply' : 'send',
+    target: { id: target, threadId: options.thread_id ?? options.reply_to },
+    text: options.content,
+    files: paths.length > 0 ? paths : undefined,
+  })
   if (files.length === 0) return request<DiscordMessage>('POST', `/channels/${target}/messages`, payload)
 
   const formData = new FormData()

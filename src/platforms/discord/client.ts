@@ -1,6 +1,10 @@
 import { readFile } from 'node:fs/promises'
-import { type TransportDetails, transportCode } from '../../shared/transport-error'
+import { resolve } from 'node:path'
 
+import { runPreSendHook } from '@/shared/pre-send-hook'
+import { REQUEST_TIMEOUT_MS, TRANSFER_TIMEOUT_MS } from '@/shared/utils/request-timeout'
+
+import { type TransportDetails, transportCode } from '../../shared/transport-error'
 import type { ExpressionFormat } from './expression-format'
 import { EMOJI_FORMATS, STICKER_FORMATS, lottieError, mediaTypeOf, sniffFormat } from './expression-format'
 import { getDiscordHeaders } from './super-properties'
@@ -234,6 +238,26 @@ export class DiscordClient {
     return new Promise((resolve) => setTimeout(resolve, ms))
   }
 
+  private async withTimeout<T>(operation: Promise<T>): Promise<T> {
+    try {
+      return await operation
+    } catch (error) {
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
+        throw new DiscordError('Request timed out', 'request_timeout')
+      }
+      throw error
+    }
+  }
+
+  private async readErrorBody(response: Response): Promise<Record<string, unknown>> {
+    try {
+      return (await this.withTimeout(response.json())) as Record<string, unknown>
+    } catch (error) {
+      if (error instanceof DiscordError) throw error
+      return {}
+    }
+  }
+
   private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const url = `${BASE_URL}${path}`
     const bucketKey = this.getBucketKey(method, path)
@@ -246,6 +270,7 @@ export class DiscordClient {
       const options: RequestInit = {
         method,
         headers,
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }
 
       if (body !== undefined) {
@@ -253,7 +278,7 @@ export class DiscordClient {
         options.body = JSON.stringify(body)
       }
 
-      const response = await fetch(url, options)
+      const response = await this.withTimeout(fetch(url, options))
       this.updateBucket(bucketKey, response)
 
       if (response.status === 429) {
@@ -261,7 +286,7 @@ export class DiscordClient {
           await this.handleRateLimitResponse(response)
           continue
         }
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         throw new DiscordError((errorBody as any).message || 'Rate limited', 'rate_limited', {
           httpStatus: 429,
           retryAfter: parseFloat(response.headers.get('Retry-After') || '1'),
@@ -274,7 +299,7 @@ export class DiscordClient {
       }
 
       if (!response.ok) {
-        const errorBody = await response.json().catch(() => ({}))
+        const errorBody = await this.readErrorBody(response)
         throw new DiscordError(
           (errorBody as any).message || `HTTP ${response.status}`,
           (errorBody as any).code?.toString() || `http_${response.status}`,
@@ -286,7 +311,7 @@ export class DiscordClient {
         return undefined as T
       }
 
-      return response.json() as Promise<T>
+      return (await this.withTimeout(response.json())) as T
     }
 
     throw new DiscordError('Request failed after retries', 'max_retries')
@@ -299,16 +324,19 @@ export class DiscordClient {
     await this.waitForRateLimit(bucketKey)
 
     const headers = getDiscordHeaders(this.ensureAuth())
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: formData,
-    })
+    const response = await this.withTimeout(
+      fetch(url, {
+        method: 'POST',
+        headers,
+        body: formData,
+        signal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+      }),
+    )
 
     this.updateBucket(bucketKey, response)
 
     if (!response.ok) {
-      const errorBody = await response.json().catch(() => ({}))
+      const errorBody = await this.readErrorBody(response)
       throw new DiscordError(
         (errorBody as any).message || `HTTP ${response.status}`,
         (errorBody as any).code?.toString() || `http_${response.status}`,
@@ -316,7 +344,7 @@ export class DiscordClient {
       )
     }
 
-    return response.json() as Promise<T>
+    return (await this.withTimeout(response.json())) as T
   }
 
   async testAuth(): Promise<DiscordUser> {
@@ -340,6 +368,13 @@ export class DiscordClient {
   }
 
   async sendMessage(channelId: string, content: string, options?: { reply_to?: string }): Promise<DiscordMessage> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: options?.reply_to ? 'reply' : 'send',
+      target: { id: channelId, threadId: options?.reply_to },
+      text: content,
+    })
     const body: Record<string, unknown> = { content }
     if (options?.reply_to) {
       body.message_reference = { message_id: options.reply_to }
@@ -366,24 +401,29 @@ export class DiscordClient {
   }
 
   async editMessage(channelId: string, messageId: string, content: string): Promise<DiscordMessage> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'edit', target: { id: channelId }, text: content })
     return this.request<DiscordMessage>('PATCH', `/channels/${channelId}/messages/${messageId}`, { content })
   }
 
   async deleteMessage(channelId: string, messageId: string): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'delete', target: { id: channelId } })
     return this.request<void>('DELETE', `/channels/${channelId}/messages/${messageId}`)
   }
 
   async addReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'react', target: { id: channelId } })
     const encodedEmoji = encodeURIComponent(emoji)
     return this.request<void>('PUT', `/channels/${channelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`)
   }
 
   async removeReaction(channelId: string, messageId: string, emoji: string): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'react', target: { id: channelId } })
     const encodedEmoji = encodeURIComponent(emoji)
     return this.request<void>('DELETE', `/channels/${channelId}/messages/${messageId}/reactions/${encodedEmoji}/@me`)
   }
 
   async ackMessage(channelId: string, messageId: string): Promise<void> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'markRead', target: { id: channelId } })
     return this.request<void>('POST', `/channels/${channelId}/messages/${messageId}/ack`, {
       token: null,
     })
@@ -402,6 +442,13 @@ export class DiscordClient {
   }
 
   async uploadFile(channelId: string, filePath: string, options?: { reply_to?: string }): Promise<DiscordFile> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: 'upload',
+      target: { id: channelId, threadId: options?.reply_to },
+      files: [resolve(filePath)],
+    })
     const fileBuffer = await readFile(filePath)
     const filename = filePath.split('/').pop() || 'file'
 
@@ -500,6 +547,14 @@ export class DiscordClient {
     filename: string,
     roles: string[] = [],
   ): Promise<DiscordEmoji> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: 'create',
+      target: { id: guildId },
+      account: guildId,
+      text: name,
+    })
     return this.request<DiscordEmoji>('POST', `/guilds/${guildId}/emojis`, {
       name,
       image: `data:${this.mediaTypeOrThrow(image, EMOJI_FORMATS)};base64,${Buffer.from(image).toString('base64')}`,
@@ -508,6 +563,13 @@ export class DiscordClient {
   }
 
   async deleteEmoji(guildId: string, emojiId: string): Promise<void> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: 'delete',
+      target: { id: guildId },
+      account: guildId,
+    })
     await this.request<void>('DELETE', `/guilds/${guildId}/emojis/${emojiId}`)
   }
 
@@ -521,6 +583,14 @@ export class DiscordClient {
     image: Uint8Array,
     filename: string,
   ): Promise<DiscordSticker> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: 'create',
+      target: { id: guildId },
+      account: guildId,
+      text: fields.name,
+    })
     const formData = new FormData()
     formData.append('name', fields.name)
     formData.append('description', fields.description ?? '')
@@ -531,6 +601,13 @@ export class DiscordClient {
   }
 
   async deleteSticker(guildId: string, stickerId: string): Promise<void> {
+    await runPreSendHook({
+      version: 1,
+      platform: 'discord',
+      action: 'delete',
+      target: { id: guildId },
+      account: guildId,
+    })
     await this.request<void>('DELETE', `/guilds/${guildId}/stickers/${stickerId}`)
   }
 
@@ -539,6 +616,7 @@ export class DiscordClient {
   }
 
   async createDM(userId: string): Promise<DiscordDMChannel> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'create', target: { id: userId } })
     return this.request<DiscordDMChannel>('POST', '/users/@me/channels', {
       recipient_id: userId,
     })
@@ -688,6 +766,7 @@ export class DiscordClient {
   }
 
   async setUserNote(userId: string, note: string): Promise<DiscordUserNote> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'edit', target: { id: userId }, text: note })
     return this.request<DiscordUserNote>('PUT', `/users/@me/notes/${userId}`, {
       note,
     })
@@ -801,6 +880,7 @@ export class DiscordClient {
       rate_limit_per_user?: number
     },
   ): Promise<DiscordChannel> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'create', target: { id: channelId }, text: name })
     return this.request<DiscordChannel>('POST', `/channels/${channelId}/threads`, {
       name,
       ...options,
@@ -808,6 +888,7 @@ export class DiscordClient {
   }
 
   async archiveThread(threadId: string, archived: boolean = true): Promise<DiscordChannel> {
+    await runPreSendHook({ version: 1, platform: 'discord', action: 'archive', target: { id: threadId } })
     return this.request<DiscordChannel>('PATCH', `/channels/${threadId}`, {
       archived,
     })
