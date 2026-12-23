@@ -846,14 +846,15 @@ describe('TeamsClient', () => {
       // when: the saved account becomes user B and the client logs in as B
       await saveWorkAccount(manager, 'user-b-skype-token', 'user-b-refresh')
       await client.login({ token: 'user-b-skype-token', accountType: 'work', region: 'emea' })
-      mockResponse({ access_token: graphBearer('user-b'), expires_in: 3600 })
+      const bearer = graphBearer('user-b')
+      mockResponse({ access_token: bearer, expires_in: 3600 })
       mockResponse({ id: 'm1', body: { contentType: 'html', content: 'Hi' } })
       await client.sendMessage('111', 'ch1', 'Hi')
 
       // then: B's refresh token is used and the mutation carries B's bearer, never A's
       expect(String(fetchCalls[2].options?.body)).toContain('refresh_token=user-b-refresh')
       expect(fetchCalls[3].url).toBe('https://graph.microsoft.com/v1.0/teams/111/channels/ch1/messages')
-      expect(new Headers(fetchCalls[3].options?.headers).get('Authorization')).toBe(`Bearer ${graphBearer('user-b')}`)
+      expect(new Headers(fetchCalls[3].options?.headers).get('Authorization')).toBe(`Bearer ${bearer}`)
     })
 
     it('does not fall back to CSA when Graph fails for another reason', async () => {
