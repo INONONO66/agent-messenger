@@ -867,6 +867,18 @@ describe('DiscordBotClient', () => {
     })
   })
 
+  describe('getMessages', () => {
+    it('reads the latest messages of a channel up to the limit', async () => {
+      mockResponse(messagePage(0, 2))
+      const client = await new DiscordBotClient().login({ token: 'token' })
+
+      const messages = await client.getMessages('ch1', 2)
+
+      expect(fetchCalls[0].url).toBe('https://discord.com/api/v10/channels/ch1/messages?limit=2')
+      expect(messages.map((message) => message.id)).toEqual(['msg0', 'msg1'])
+    })
+  })
+
   describe('retry logic', () => {
     it('retries on 500 server error', async () => {
       mockResponse({ message: 'Internal Server Error' }, 500)

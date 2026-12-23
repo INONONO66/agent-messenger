@@ -69,6 +69,10 @@ const mockChat = {
       post_at: 1700000000,
     }),
   ),
+  update: mock(() =>
+    Promise.resolve({ ok: true, ts: '1234567890.123456', message: { text: 'Changed', type: 'message' } }),
+  ),
+  delete: mock((): Promise<{ ok: boolean; error?: string }> => Promise.resolve({ ok: true })),
 }
 const mockReactions = {
   add: mock(() => Promise.resolve({ ok: true })),
@@ -425,6 +429,27 @@ describe('SlackBotClient', () => {
       // then
       expect(message).not.toBeNull()
       expect(message?.ts).toBe('1234567890.123456')
+    })
+  })
+
+  describe('updateMessage and deleteMessage', () => {
+    it('changes the text of one message', async () => {
+      const client = await new SlackBotClient().login({ token: 'xoxb-test-token' })
+
+      const updated = await client.updateMessage('C123', '1234567890.123456', 'Changed')
+
+      expect(mockChat.update).toHaveBeenCalledWith({ channel: 'C123', ts: '1234567890.123456', text: 'Changed' })
+      expect(updated).toMatchObject({ ts: '1234567890.123456', text: 'Changed' })
+    })
+
+    it('deletes one message and reports a refusal by its Slack code', async () => {
+      const client = await new SlackBotClient().login({ token: 'xoxb-test-token' })
+
+      await client.deleteMessage('C123', '1234567890.123456')
+      expect(mockChat.delete).toHaveBeenCalledWith({ channel: 'C123', ts: '1234567890.123456' })
+
+      mockChat.delete.mockResolvedValueOnce({ ok: false, error: 'cant_delete_message' })
+      await expect(client.deleteMessage('C123', '1')).rejects.toMatchObject({ code: 'cant_delete_message' })
     })
   })
 

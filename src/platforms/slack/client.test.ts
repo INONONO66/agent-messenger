@@ -30,6 +30,9 @@ const mockWebClient: any = {
     list: mock((): Promise<any> => Promise.resolve({ ok: true, files: [] })),
     info: mock((): Promise<any> => Promise.resolve({ ok: true, file: {} })),
   },
+  search: {
+    messages: mock((): Promise<any> => Promise.resolve({ ok: true, messages: { matches: [] } })),
+  },
   auth: {
     test: mock((): Promise<any> => Promise.resolve({ ok: true, user_id: 'U123', team_id: 'T123' })),
   },
@@ -730,6 +733,42 @@ describe('SlackClient', () => {
       client.client = mockWebClient as unknown as WebClient
 
       await expect(client.listChannelMembers('C999')).rejects.toThrow(SlackError)
+    })
+  })
+
+  describe('searchMessages', () => {
+    beforeEach(() => resetMocks())
+
+    it('searches newest first and maps each match with its channel and link', async () => {
+      const permalink = 'https://team.slack.com/archives/C123/p1234567890123456'
+      mockWebClient.search.messages.mockResolvedValue({
+        ok: true,
+        messages: {
+          matches: [
+            {
+              ts: '1234567890.123456',
+              text: 'found',
+              user: 'U123',
+              channel: { id: 'C123', name: 'general' },
+              permalink,
+            },
+          ],
+        },
+      })
+      const client = await new SlackClient().login({ token: 'xoxc-token', cookie: 'xoxd-cookie' })
+      Reflect.set(client, 'client', mockWebClient)
+
+      const found = await client.searchMessages('found', { sort: 'timestamp', sortDir: 'desc', count: 5 })
+
+      expect(mockWebClient.search.messages).toHaveBeenCalledWith({
+        query: 'found',
+        sort: 'timestamp',
+        sort_dir: 'desc',
+        count: 5,
+      })
+      expect(found).toEqual([
+        { ts: '1234567890.123456', text: 'found', user: 'U123', channel: { id: 'C123', name: 'general' }, permalink },
+      ])
     })
   })
 

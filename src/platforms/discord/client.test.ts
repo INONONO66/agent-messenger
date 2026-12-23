@@ -60,6 +60,16 @@ describe('DiscordClient', () => {
     })
   })
 
+  describe('listDMChannels', () => {
+    it('lists the direct message channels of the login', async () => {
+      mockResponse([{ id: 'dm1', type: 1, recipients: [{ id: '5', username: 'friend' }] }])
+      const client = await new DiscordClient().login({ token: 'token' })
+
+      expect((await client.listDMChannels()).map((channel) => channel.id)).toEqual(['dm1'])
+      expect(new URL(fetchCalls[0].url).pathname).toEndWith('/users/@me/channels')
+    })
+  })
+
   describe('testAuth', () => {
     it('returns current user info', async () => {
       mockResponse({
