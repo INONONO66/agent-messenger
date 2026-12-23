@@ -3,17 +3,12 @@ import { join } from 'node:path'
 
 import type { Operation as LineOperation } from '@jsr/evex__linejs-types'
 
+import { loadOptional, MissingDependencyError } from '@/shared/optional-dependency'
 import { type PreSendEvent, runPreSendHook } from '@/shared/pre-send-hook'
 import { getConfigDir } from '@/shared/utils/config-dir'
 import { parseJsonPreservingIntegers } from '@/shared/utils/exact-json'
-import { BaseClient } from '@/vendor/linejs/base/mod.js'
-import { FileStorage } from '@/vendor/linejs/base/storage/mod.js'
-import {
-  Client,
-  loginWithQR as linejsLoginWithQR,
-  loginWithPassword as linejsLoginWithPassword,
-  loginWithAuthToken as linejsLoginWithAuthToken,
-} from '@/vendor/linejs/client/mod.js'
+import type { FileStorage } from '@/vendor/linejs/base/storage/mod.js'
+import type { Client } from '@/vendor/linejs/client/mod.js'
 
 import { LineCredentialManager } from './credential-manager'
 import { ensureSelfKeyForMid, hasSelfKeyForMid, migrateOwnE2EEKeys } from './e2ee-storage'
@@ -62,6 +57,22 @@ export interface LineRawMessage {
 
 export type LineRawEvent = { kind: 'message'; message: LineRawMessage } | { kind: 'event'; op: LineOperation }
 
+const LINEJS_PACKAGES = ['thrift', 'node-int64', 'node-bignumber', 'crypto-js', 'curve25519-js', 'tweetnacl']
+
+// The vendored LINE runtime is the only user of these packages, so it loads when a session starts.
+function loadLinejs() {
+  return loadOptional('LINE', LINEJS_PACKAGES, async () => {
+    const [{ BaseClient }, { FileStorage }, client] = await Promise.all([
+      import('@/vendor/linejs/base/mod.js'),
+      import('@/vendor/linejs/base/storage/mod.js'),
+      import('@/vendor/linejs/client/mod.js'),
+    ])
+    return { ...client, BaseClient, FileStorage }
+  })
+}
+
+type Linejs = Awaited<ReturnType<typeof loadLinejs>>
+
 type VendorMessage = Parameters<Client['base']['e2ee']['decryptE2EEMessage']>[0]
 
 // Group/room Notes moved from /mh/api to the note gateway; the vendored
@@ -92,6 +103,7 @@ interface CachedProfile {
 // cached within the TTL. linejs only needs authToken + profile.mid to make calls; the
 // token itself is validated by the first real request.
 function restoreSessionFromCache(
+  linejs: Linejs,
   cache: SessionCache,
   storage: FileStorage,
   creds: LineAccountCredentials,
@@ -99,10 +111,10 @@ function restoreSessionFromCache(
 ): Client | undefined {
   const profile = cache.read<CachedProfile>(PROFILE_CACHE_KEY)
   if (!profile || profile.mid !== creds.account_id) return undefined
-  const base = new BaseClient({ device, storage })
+  const base = new linejs.BaseClient({ device, storage })
   base.authToken = creds.auth_token
   base.profile = profile as never
-  return new Client(base)
+  return new linejs.Client(base)
 }
 
 function cacheProfile(cache: SessionCache, profile: unknown): void {
@@ -178,8 +190,8 @@ function sniffMimeType(data: Uint8Array, contentType: string): string {
   return 'application/octet-stream'
 }
 
-function wrapError(error: unknown, code: string): LineError {
-  if (error instanceof LineError) return error
+function wrapError(error: unknown, code: string): LineError | MissingDependencyError {
+  if (error instanceof LineError || error instanceof MissingDependencyError) return error
   const message = error instanceof Error ? error.message : String(error)
   return new LineError(code, message)
 }
@@ -230,10 +242,10 @@ function sessionCache(mid: string, authToken: string): SessionCache {
 // Per-account stores stay isolated: blindly cloning default.json would copy another
 // account's E2EE private keys into this account's file. E2EE key material is migrated
 // explicitly via migrateOwnE2EEKeys after login resolves the account MID.
-function createStorage(accountId?: string): FileStorage {
+function createStorage(linejs: Linejs, accountId?: string): FileStorage {
   const dir = lineStorageDir()
   const fileName = accountId ? `${accountId}.json` : 'default.json'
-  return new FileStorage(join(dir, fileName))
+  return new linejs.FileStorage(join(dir, fileName))
 }
 
 export class LineClient {
@@ -257,9 +269,10 @@ export class LineClient {
   }): Promise<LineLoginResult> {
     try {
       const device: LineDevice = options.device ?? getDefaultDevice()
-      const storage = createStorage()
+      const linejs = await loadLinejs()
+      const storage = createStorage(linejs)
 
-      const client = await linejsLoginWithQR(
+      const client = await linejs.loginWithQR(
         {
           onReceiveQRUrl: (url) => options.onQRUrl(url),
           onPincodeRequest: (pin) => options.onPincode(pin),
@@ -301,9 +314,10 @@ export class LineClient {
   }): Promise<LineLoginResult> {
     try {
       const device: LineDevice = options.device ?? getDefaultDevice()
-      const storage = createStorage()
+      const linejs = await loadLinejs()
+      const storage = createStorage(linejs)
 
-      const client = await linejsLoginWithPassword(
+      const client = await linejs.loginWithPassword(
         {
           email: options.email,
           password: options.password,
@@ -351,14 +365,15 @@ export class LineClient {
       }
 
       const device: LineDevice = creds.device ?? getDefaultDevice()
-      const storage = createStorage(creds.account_id)
+      const linejs = await loadLinejs()
+      const storage = createStorage(linejs, creds.account_id)
       const cache = sessionCache(creds.account_id, creds.auth_token)
 
-      const restored = restoreSessionFromCache(cache, storage, creds, device)
+      const restored = restoreSessionFromCache(linejs, cache, storage, creds, device)
       if (restored) {
         this.client = restored
       } else {
-        this.client = await linejsLoginWithAuthToken(creds.auth_token, { device, storage })
+        this.client = await linejs.loginWithAuthToken(creds.auth_token, { device, storage })
         cacheProfile(cache, this.client.base.profile)
       }
       await this.repairSelfE2EEKey(this.client, creds.account_id)
@@ -374,7 +389,7 @@ export class LineClient {
   private async persistAccountE2EEKeys(client: Client, mid: string): Promise<void> {
     try {
       const advertised = await client.base.talk.getE2EEPublicKeys().catch(() => undefined)
-      const target = createStorage(mid)
+      const target = createStorage(await loadLinejs(), mid)
       // A new login issues a new auth token; cached channel tokens belong to the old one.
       // Best effort on its own: a failed removal must not skip the key migration below.
       try {

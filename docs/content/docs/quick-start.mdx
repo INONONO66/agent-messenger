@@ -41,6 +41,18 @@ This installs these CLI tools:
 - `agent-channeltalk` — Channel Talk CLI (beta, zero-config, extracted cookies)
 - `agent-channeltalkbot` — Channel Talk Bot CLI (beta, API credentials, for server-side/CI/CD)
 
+Some platforms need packages that are not installed by default, because most installs never use them. Using one
+without its packages fails with the code `missing_dependency` and the command that installs them:
+
+| Feature                                 | Packages                                                                    |
+| --------------------------------------- | --------------------------------------------------------------------------- |
+| WhatsApp (`agent-whatsapp`)             | `@whiskeysockets/baileys pino`                                              |
+| Webex (`agent-webex`, `agent-webexbot`) | `webex-message-handler node-jose`                                           |
+| LINE (`agent-line`)                     | `thrift node-int64 node-bignumber crypto-js curve25519-js tweetnacl`        |
+| Discord voice (`joinVoice` in the SDK)  | `@discordjs/voice prism-media opusscript` (or the native `@discordjs/opus`) |
+
+For a global install, add them the same way: `npm install -g agent-messenger <packages>`.
+
 ## Extract Credentials
 
 Agent Messenger automatically extracts tokens from your desktop apps. Make sure the app is installed and you're logged in.

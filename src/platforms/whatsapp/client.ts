@@ -2,20 +2,10 @@ import { existsSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { Boom } from '@hapi/boom'
-import makeWASocket, {
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-  makeCacheableSignalKeyStore,
-  useMultiFileAuthState,
-  type Chat,
-  type ConnectionState,
-  type Contact,
-  type WAMessage,
-  type WASocket,
-} from '@whiskeysockets/baileys'
-import pino from 'pino'
+import type { Boom } from '@hapi/boom'
+import type { Chat, ConnectionState, Contact, WAMessage, WASocket } from '@whiskeysockets/baileys'
 
+import { loadOptional } from '@/shared/optional-dependency'
 import { runPreSendHook } from '@/shared/pre-send-hook'
 
 import {
@@ -85,7 +75,6 @@ function summarizeChat(chat: Chat, lastMessage?: WhatsAppMessageSummary): WhatsA
 export class WhatsAppClient {
   private sock: WASocket | null = null
   private authDir: string | null = null
-  private logger: ReturnType<typeof pino>
   private chats: Map<string, Chat> = new Map()
   private messages: Map<string, WAMessage[]> = new Map()
   private contacts: Map<string, Contact> = new Map()
@@ -95,10 +84,6 @@ export class WhatsAppClient {
   private authCompleteReject: ((err: Error) => void) | null = null
 
   private storePath: string | null = null
-
-  constructor() {
-    this.logger = pino({ level: 'fatal' })
-  }
 
   async login(credentials?: { authDir: string }): Promise<this> {
     if (credentials) {
@@ -156,18 +141,26 @@ export class WhatsAppClient {
     await writeFile(this.storePath!, JSON.stringify(data), { mode: 0o600 })
   }
 
-  private async createSocket(): Promise<{ sock: WASocket; saveCreds: () => Promise<void> }> {
+  private async createSocket(): Promise<{
+    sock: WASocket
+    saveCreds: () => Promise<void>
+    DisconnectReason: typeof import('@whiskeysockets/baileys').DisconnectReason
+  }> {
     this.ensureAuth()
-    const { state, saveCreds } = await useMultiFileAuthState(this.authDir!)
-    const { version } = await fetchLatestBaileysVersion()
+    const [baileys, { default: pino }] = await loadOptional('WhatsApp', ['@whiskeysockets/baileys', 'pino'], () =>
+      Promise.all([import('@whiskeysockets/baileys'), import('pino')]),
+    )
+    const logger = pino({ level: 'fatal' })
+    const { state, saveCreds } = await baileys.useMultiFileAuthState(this.authDir!)
+    const { version } = await baileys.fetchLatestBaileysVersion()
 
-    const sock = makeWASocket({
+    const sock = baileys.default({
       auth: {
         creds: state.creds,
-        keys: makeCacheableSignalKeyStore(state.keys, this.logger),
+        keys: baileys.makeCacheableSignalKeyStore(state.keys, logger),
       },
       version,
-      logger: this.logger,
+      logger,
       syncFullHistory: true,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false,
@@ -176,7 +169,7 @@ export class WhatsAppClient {
     })
 
     this.sock = sock
-    return { sock, saveCreds }
+    return { sock, saveCreds, DisconnectReason: baileys.DisconnectReason }
   }
 
   async connect(): Promise<void> {
@@ -201,7 +194,7 @@ export class WhatsAppClient {
       }
 
       const attempt = async (): Promise<void> => {
-        const { sock, saveCreds } = await this.createSocket()
+        const { sock, saveCreds, DisconnectReason } = await this.createSocket()
         this.setupBufferListeners(sock, saveCreds)
 
         sock.ev.on('connection.update', (update: Partial<ConnectionState>) => {
@@ -289,7 +282,7 @@ export class WhatsAppClient {
       }
 
       const attempt = async (): Promise<void> => {
-        const { sock, saveCreds } = await this.createSocket()
+        const { sock, saveCreds, DisconnectReason } = await this.createSocket()
         this.setupBufferListeners(sock, saveCreds)
 
         let pairingRequested = false
@@ -409,7 +402,7 @@ export class WhatsAppClient {
       }
 
       const attempt = async (): Promise<void> => {
-        const { sock, saveCreds } = await this.createSocket()
+        const { sock, saveCreds, DisconnectReason } = await this.createSocket()
         this.setupBufferListeners(sock, saveCreds)
 
         sock.ev.on('connection.update', async (update: Partial<ConnectionState>) => {
